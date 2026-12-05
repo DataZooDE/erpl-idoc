@@ -300,11 +300,29 @@ TEST_CASE("encoding names are validated, not passed through", "[idoc][format][en
 
 TEST_CASE("terminated framing rejects malformed record geometry", "[idoc][format][framing][safety]") {
 	auto records = SplitRecords(ReadFile(FixturePath()), Framing::FIXED);
-	// corrupt the second record's length, then LF-frame it
+	// longer than a data record: refused
 	auto bad = records;
-	bad[1] = bad[1].substr(0, 500); // 500 != 1063
-	auto joined = JoinRecords(bad, Framing::TERMINATED_LF);
-	REQUIRE_THROWS_AS(SplitRecords(joined, Framing::TERMINATED_LF), std::runtime_error);
+	bad[1] = bad[1] + std::string(10, ' ');
+	REQUIRE_THROWS_AS(SplitRecords(JoinRecords(bad, Framing::TERMINATED_LF), Framing::TERMINATED_LF),
+	                  std::runtime_error);
+	// shorter than a data record's 63-byte header: refused
+	bad = records;
+	bad[1] = bad[1].substr(0, 40);
+	REQUIRE_THROWS_AS(SplitRecords(JoinRecords(bad, Framing::TERMINATED_LF), Framing::TERMINATED_LF),
+	                  std::runtime_error);
+}
+
+TEST_CASE("terminated framing pads a data record SAP wrote at its segment's length", "[idoc][format][framing]") {
+	// SAP's file port writes TRANSFER ... LENGTH SEGLEN + 63 per data record, one line each
+	// (#43, test/fixtures/w43_1100.idoc): the missing tail of SDATA is blank.
+	auto records = SplitRecords(ReadFile(FixturePath()), Framing::FIXED);
+	auto shortened = records;
+	shortened[1] = shortened[1].substr(0, 500);
+	auto split = SplitRecords(JoinRecords(shortened, Framing::TERMINATED_LF), Framing::TERMINATED_LF);
+	REQUIRE(split.size() == records.size());
+	REQUIRE(split[1].size() == DATA_RECORD_LEN);
+	REQUIRE(split[1].substr(0, 500) == records[1].substr(0, 500));
+	REQUIRE(split[1].substr(500) == std::string(DATA_RECORD_LEN - 500, ' '));
 }
 
 TEST_CASE("GetFieldRaw is overflow-safe for extreme specs", "[idoc][format][safety]") {
