@@ -43,6 +43,16 @@ e2e_preflight() {
 	[ -f "$ERPL_IDOC_EXTENSION" ] || e2e_skip "erpl_idoc extension not built ($ERPL_IDOC_EXTENSION)"
 }
 
+# The flight a booking run books on exists only for the run: setup creates it, and on exit
+# the flight and its bookings are removed again, because erpl's own SQL tests pin the
+# demo data's flight counts on the same shared a4h.
+e2e_flight_fixture() {
+	local here
+	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	(cd "$here/../.." && bash test/e2e/setup_a4h_idoc.sh >/dev/null) || e2e_skip "a4h IDoc setup failed"
+	trap "(cd '$here/../..' && bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null)" EXIT
+}
+
 # SQL preamble: load both extensions and open the SAP secret.
 e2e_preamble() {
 	cat <<SQL

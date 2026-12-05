@@ -9,6 +9,7 @@
 # UNIT=trfc|bgrfc (default trfc), ERPL_RFC_BACKEND=nwrfc|proto. Needs setup_a4h_idoc.sh.
 source "$(dirname "${BASH_SOURCE[0]}")/e2e_common.sh"
 e2e_preflight
+e2e_flight_fixture
 
 UNIT="${UNIT:-trfc}"
 RUN="SN$(date +%s | tail -c 7)${UNIT:0:1}"

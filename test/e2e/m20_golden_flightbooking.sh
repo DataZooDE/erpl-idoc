@@ -22,6 +22,7 @@
 # Needs test/e2e/setup_a4h_idoc.sh to have been run once (it changes a4h).
 source "$(dirname "${BASH_SOURCE[0]}")/e2e_common.sh"
 e2e_preflight
+e2e_flight_fixture
 
 UNIT="${UNIT:-bgrfc}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/erpl_idoc_dod.XXXXXX")"
