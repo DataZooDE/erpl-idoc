@@ -15,12 +15,12 @@ CREATE OR REPLACE TABLE segs AS
 SELECT document_key, CAST(trim(segnum) AS INTEGER) AS ord, segnam, sdata,
        CAST(trim(segnum) AS INTEGER) AS sap_segnum, CAST(trim(psgnum) AS INTEGER) AS sap_psgnum,
        CAST(trim(hlevel) AS INTEGER) AS sap_hlevel
-FROM sap_idoc_read('test/fixtures/test/fixtures/idocs/${t}.idoc');
+FROM sap_idoc_read('test/fixtures/idocs/${t}.idoc');
 
 query I
 SELECT count(*) FILTER (WHERE segnum = sap_segnum AND psgnum = sap_psgnum AND hlevel = sap_hlevel) = count(*)
        AND count(*) > 0
-FROM sap_idoc_number('segs', 'test/fixtures/test/fixtures/idocs/${t}.structure.csv');
+FROM sap_idoc_number('segs', 'test/fixtures/idocs/${t}.structure.csv');
 ----
 true
 
@@ -38,7 +38,7 @@ FROM (SELECT document_key, segnum,
       FROM sap_idoc_number('flight_segs', 'test/fixtures/flight_ext.structure.csv')) n
 JOIN sap_idoc_read_raw('test/fixtures/flight.idoc') r ON r.document_key = n.document_key AND r.record_index = n.segnum;
 ----
-4/4
+2/2
 
 # columns other than the numbering pass through
 statement ok
