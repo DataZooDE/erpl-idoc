@@ -15,8 +15,8 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 # ---------------------------------------------------------------------------
 
 # Run every SQL test one-by-one against the debug unittest binary (the runner
-# only accepts a single test path per invocation). Live-SAP tests self-skip
-# unless the ERPL_SAP_* env vars are set (see test/sql/*_e2e.test).
+# only accepts a single test path per invocation). These tests are offline;
+# the live-SAP tests are the test/e2e/m*.sh scripts (`make e2e`).
 UNITTEST=build/debug/test/unittest
 .PHONY: sql_tests
 sql_tests: debug
