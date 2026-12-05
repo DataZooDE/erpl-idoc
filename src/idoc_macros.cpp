@@ -138,6 +138,12 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "       j.__hlevel AS hlevel "
      "FROM j LEFT JOIN par ON par.__dk = j.document_key AND par.__sn = j.__segnum "
      "ORDER BY j.document_key, j.__segnum"},
+    // #39: decode a table of records (sap_idoc_read_raw shape) by name.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_decode_fields",
+     {"rel", "dict", nullptr},
+     {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
+     "SELECT * FROM sap_idoc_decode_records((SELECT * FROM query_table(rel)), dict, encoding := encoding)"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -193,12 +199,17 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "ord (the order within the document) and segnam; the result adds segnum (1..n), psgnum (the nearest "
 	    "earlier segment of the parent's type, 0 for a root) and hlevel (from the structure), and keeps every "
 	    "other column. A segment before its parent, or one not in the structure, is an error naming the "
-	    "document. Offline."};
+	    "document. Offline.",
+	    "Decode every field of every data record in a table or file of IDoc records (the shape of "
+	    "sap_idoc_read_raw: document_key, record_type, raw_record -- e.g. records built in SQL, or EDID4 "
+	    "rows from sap_idoc_sap_records) into the long rows sap_idoc_read_fields returns: document_key, "
+	    "segnum, psgnum, hlevel, segnam, field_pos, field_name, datatype, value. encoding as for the readers."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
 	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');",
-	    "SELECT * FROM sap_idoc_number('segments', 'flight.structure.parquet');"};
+	    "SELECT * FROM sap_idoc_number('segments', 'flight.structure.parquet');",
+	    "SELECT * FROM sap_idoc_decode_fields('stored_records', 'flight.dict.parquet');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));

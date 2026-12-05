@@ -1,0 +1,111 @@
+# name: test/sql/idoc_decode.test
+# description: decode IDoc records already held in a table (#39): sap_idoc_decode_fields over a
+#              relation and the scalar sap_idoc_decode equal the file readers
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- sap_idoc_decode_fields over a table == sap_idoc_read_fields over the file ---------
+foreach t ACC_BILLING02 ADRMAS03 ALEAUD01 ALEREQ01 BANK_CREATE01 FLIGHTBOOKING_CREATEFROMDAT01 TXTRAW01 WPUBON01 WPUWBW01
+
+statement ok
+CREATE OR REPLACE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/idocs/${t}.idoc');
+
+query I
+WITH a AS (SELECT * FROM sap_idoc_decode_fields('recs', 'test/fixtures/idocs/${t}.dict.csv')),
+     b AS (SELECT * FROM sap_idoc_read_fields('test/fixtures/idocs/${t}.idoc', 'test/fixtures/idocs/${t}.dict.csv'))
+SELECT (SELECT count(*) FROM (SELECT * FROM a EXCEPT ALL SELECT * FROM b)) +
+       (SELECT count(*) FROM (SELECT * FROM b EXCEPT ALL SELECT * FROM a)) = 0 AND (SELECT count(*) FROM a) > 0;
+----
+true
+
+endloop
+
+# the same columns, in the same order, as sap_idoc_read_fields
+query T
+SELECT string_agg(column_name, ',' ORDER BY ordinal) FROM (
+  SELECT column_name, row_number() OVER () AS ordinal
+  FROM (DESCRIBE SELECT * FROM sap_idoc_decode_fields('recs', 'test/fixtures/idocs/WPUWBW01.dict.csv')));
+----
+document_key,segnum,psgnum,hlevel,segnam,field_pos,field_name,datatype,value
+
+# the source encoding is honoured, as by the file readers
+statement ok
+CREATE TABLE latin AS SELECT * FROM sap_idoc_read_raw('test/fixtures/flight_latin1.idoc');
+
+query T
+SELECT a.value = b.value AND a.value LIKE 'M%' AND length(a.value) = 5
+FROM sap_idoc_decode_fields('latin', 'test/fixtures/flight_dict.csv', encoding := 'latin1') a,
+     sap_idoc_read_fields('test/fixtures/flight_latin1.idoc', 'test/fixtures/flight_dict.csv', encoding := 'latin1') b
+WHERE a.field_name = 'PASSNAME' AND b.field_name = 'PASSNAME';
+----
+true
+
+# records encoded in SQL decode back (the write side's output is readable without a file)
+statement ok
+CREATE TABLE built AS SELECT 1 AS document_key, 1 AS record_index, 'D' AS record_type,
+  sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+    sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15'},
+                            'test/fixtures/flight_dict.csv')) AS raw_record;
+
+query TT
+SELECT field_name, value FROM sap_idoc_decode_fields('built', 'test/fixtures/flight_dict.csv')
+WHERE value <> '' ORDER BY field_pos;
+----
+AIRLINEID	LH
+CONNECTID	0400
+FLIGHTDATE	20301215
+
+statement error
+SELECT * FROM sap_idoc_decode_fields('built', 'test/fixtures/flight_dict.csv', encoding := 'ebcdic');
+----
+encoding
+
+statement ok
+CREATE TABLE wrong_shape AS SELECT 1 AS id, 'x' AS payload;
+
+statement error
+SELECT * FROM sap_idoc_decode_fields('wrong_shape', 'test/fixtures/flight_dict.csv');
+----
+needs the columns document_key, record_type and raw_record
+
+# --- the scalar: sap_idoc_decode(segnam, sdata, dict [, typed [, strict]]) -------------
+query I
+SELECT count(*) FILTER (WHERE d = struct_pack(airlineid := r.airlineid, connectid := r.connectid,
+          flightdate := r.flightdate, customerid := r.customerid, class := r.class, counter := r.counter,
+          agencynum := r.agencynum, passname := r.passname, passform := r.passform, passbirth := r.passbirth))
+FROM (SELECT document_key, segnum, sap_idoc_decode('E1BPSBONEW', sdata, 'test/fixtures/flight_dict.csv', true) AS d
+      FROM sap_idoc_read('test/fixtures/flight.idoc') WHERE segnam = 'E1BPSBONEW') s
+JOIN sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true) r
+  USING (document_key, segnum);
+----
+1
+
+query TT
+SELECT d.airlineid, d.flightdate
+FROM (SELECT sap_idoc_decode('E1BPSBONEW', 'LH 04002030121500000042', 'test/fixtures/flight_dict.csv') AS d);
+----
+LH	20301215
+
+query T
+SELECT typeof(sap_idoc_decode('E1BPSBONEW', 'LH 04002030121500000042', 'test/fixtures/flight_dict.csv', true).flightdate);
+----
+DATE
+
+# decimals from the dictionary make DEC/CURR/QUAN a DECIMAL
+query T
+SELECT sap_idoc_decode('Z1ERPLBOOKX', rpad('R-1', 25, ' ') || rpad('12.50-', 17, ' ') || '20261201',
+                       'test/fixtures/flight_ext_dict.csv', true).fare;
+----
+-12.50
+
+# strict (the default with typed): an invalid value is an error; strict := false reads it as NULL
+statement error
+SELECT sap_idoc_decode('E1BPSBONEW', 'LH 04002030133200000042', 'test/fixtures/flight_dict.csv', true);
+----
+has invalid value '20301332'
+
+query T
+SELECT sap_idoc_decode('E1BPSBONEW', 'LH 04002030133200000042', 'test/fixtures/flight_dict.csv', true, false).flightdate;
+----
+NULL
