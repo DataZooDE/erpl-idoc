@@ -73,13 +73,33 @@ inline void RegisterDocScalarFunction(ExtensionLoader &loader, ScalarFunction fu
 // a description of its own that states its parameter_types -- duckdb_functions() matches a
 // description to an overload by those types, and discards untyped ones when there are several
 // (see RegisterDocTableFunctionSet and test/sql/idoc_function_docs.test).
-inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, ScalarFunctionSet set, string description,
+namespace idoc_doc_detail {
+// A function's argument types: the signature's parameters on DuckDB 2.0, the public field before.
+template <class F>
+auto Arguments(const F &f, int) -> decltype(f.GetSignature().GetParameters()[0].GetType(), vector<LogicalType>()) {
+	vector<LogicalType> types;
+	for (auto &parameter : f.GetSignature().GetParameters()) {
+		types.push_back(parameter.GetType());
+	}
+	return types;
+}
+template <class F>
+auto Arguments(const F &f, long) -> decltype(f.arguments, vector<LogicalType>()) {
+	return f.arguments;
+}
+} // namespace idoc_doc_detail
+
+inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, const string &name,
+                                         vector<ScalarFunction> overloads, string description,
                                          vector<string> examples, vector<string> parameter_names = {}) {
+	// Named and marked fallible before they join the set: in DuckDB 2.0 a set holds its
+	// overloads as shared_ptr<const ScalarFunction>.
 	vector<FunctionDescription> descriptions;
-	for (idx_t i = 0; i < set.Size(); i++) {
-		auto &fun = set.functions[i];
+	ScalarFunctionSet set(duckdb_compat::FunctionName(name));
+	for (auto &fun : overloads) {
+		auto arguments = idoc_doc_detail::Arguments(fun, 0);
 		vector<string> names(parameter_names.begin(),
-		                     parameter_names.begin() + std::min(parameter_names.size(), fun.arguments.size()));
+		                     parameter_names.begin() + std::min(parameter_names.size(), arguments.size()));
 		duckdb_compat::NameParameters(fun, names);
 		duckdb_compat::SetFallible(fun);
 		FunctionDescription d;
@@ -87,8 +107,9 @@ inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, ScalarFunction
 		d.examples = examples;
 		d.categories = {"sap", "idoc"};
 		d.parameter_names = names;
-		d.parameter_types = fun.arguments;
+		d.parameter_types = arguments;
 		descriptions.push_back(std::move(d));
+		set.AddFunction(std::move(fun));
 	}
 	CreateScalarFunctionInfo info(std::move(set));
 	info.descriptions = std::move(descriptions);

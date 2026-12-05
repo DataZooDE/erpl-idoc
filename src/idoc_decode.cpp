@@ -25,6 +25,7 @@
 #include "idoc_doc.hpp"
 #include "idoc_format.hpp"
 #include "idoc_functions.hpp"
+#include "idoc_scalar_compat.hpp"
 #include "telemetry.hpp"
 
 #include <map>
@@ -113,8 +114,8 @@ Value ConstantArgument(ClientContext &context, Expression &expr, const char *wha
 	return v;
 }
 
-unique_ptr<FunctionData> DecodeBind(ClientContext &context, ScalarFunction &bound_function,
-                                    vector<unique_ptr<Expression>> &arguments) {
+unique_ptr<FunctionData> DecodeBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
+                                    LogicalType &return_type) {
 	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_decode");
 	auto bind = make_uniq<DecodeBindData>();
 	bind->segnam = ConstantArgument(context, *arguments[0], "segnam").ToString();
@@ -138,7 +139,7 @@ unique_ptr<FunctionData> DecodeBind(ClientContext &context, ScalarFunction &boun
 	for (auto &f : bind->fields) {
 		children.emplace_back(StringUtil::Lower(f.name), f.type);
 	}
-	bound_function.return_type = LogicalType::STRUCT(std::move(children));
+	return_type = LogicalType::STRUCT(std::move(children));
 	return std::move(bind);
 }
 
@@ -166,8 +167,7 @@ std::string CharSlice(const std::string &text, idx_t offset, idx_t length) {
 }
 
 void DecodeFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
-	auto &bind = func_expr.bind_info->Cast<DecodeBindData>();
+	auto &bind = idoc_compat::BindData(state)->Cast<DecodeBindData>();
 	for (idx_t row = 0; row < args.size(); row++) {
 		auto sdata_v = args.data[1].GetValue(row);
 		if (sdata_v.IsNull()) {
@@ -219,8 +219,10 @@ unique_ptr<FunctionData> DecodeRecordsBind(ClientContext &context, TableFunction
                                            vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
 	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_decode_fields");
 	auto bind = make_uniq<DecodeRecordsBindData>();
-	for (idx_t col = 0; col < input.input_table_names.size(); col++) {
-		auto &name = input.input_table_names[col];
+	// strings before DuckDB 2.0, Identifiers in 2.0
+	auto input_names = duckdb_compat::Strs(input.input_table_names);
+	for (idx_t col = 0; col < input_names.size(); col++) {
+		auto &name = input_names[col];
 		if (StringUtil::CIEquals(name, "document_key")) {
 			bind->key_col = col;
 		} else if (StringUtil::CIEquals(name, "record_type")) {
@@ -239,7 +241,10 @@ unique_ptr<FunctionData> DecodeRecordsBind(ClientContext &context, TableFunction
 		bind->encoding = CheckedEncodingParam(*p);
 	}
 	bind->fields_by_seg = LoadRules(context, "sap_idoc_decode_fields", input.inputs[1].GetValue<string>(), "", false);
-	names = {"document_key", "segnum", "psgnum", "hlevel", "segnam", "field_pos", "field_name", "datatype", "value"};
+	for (auto name : {"document_key", "segnum", "psgnum", "hlevel", "segnam", "field_pos", "field_name", "datatype",
+	                  "value"}) {
+		names.emplace_back(name);
+	}
 	return_types = {LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::INTEGER,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR};
@@ -328,12 +333,13 @@ void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
 	    {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN},
 	    {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN,
 	     LogicalType::BOOLEAN}};
-	ScalarFunctionSet set("sap_idoc_decode");
+	vector<ScalarFunction> decode_overloads;
 	for (auto &sig : signatures) {
-		set.AddFunction(ScalarFunction("sap_idoc_decode", sig, LogicalType::ANY,
-		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, DecodeFun), DecodeBind));
+		decode_overloads.push_back(ScalarFunction("sap_idoc_decode", sig, LogicalType::ANY,
+		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, DecodeFun),
+		                               idoc_compat::ScalarBind<DecodeBind>()));
 	}
-	RegisterDocScalarFunctionSet(loader, std::move(set), description,
+	RegisterDocScalarFunctionSet(loader, "sap_idoc_decode", std::move(decode_overloads), description,
 	                             {"SELECT sap_idoc_decode('E1BPSBONEW', sdata, 'fb.dict.parquet', true) FROM "
 	                              "sap_idoc_read('flight.idoc') WHERE segnam = 'E1BPSBONEW'"},
 	                             {"segnam", "sdata", "dict", "typed", "strict"});
