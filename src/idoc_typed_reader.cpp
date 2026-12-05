@@ -156,7 +156,7 @@ static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, 
 		output.SetValue(1, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])))); // SEGNUM
 		for (idx_t i = 0; i < bind.fields.size(); i++) {
 			auto &f = bind.fields[i];
-			std::string raw = sdata.substr(f.offset, f.length);
+			std::string raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
 			// decode per the source codepage, then trim trailing pad spaces
 			auto text = erpl_idoc::DecodeText(raw, bind.encoding);
 			if (f.kind == TypedFieldRule::Kind::TEXT) {
@@ -304,7 +304,7 @@ static void ReadFieldsScan(ClientContext &context, TableFunctionInput &data_p, D
 				output.SetValue(5, out_row, Value::INTEGER(static_cast<int32_t>(f.field_pos)));
 				output.SetValue(6, out_row, Value(f.name));
 				output.SetValue(7, out_row, f.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(f.datatype));
-				std::string raw = sdata.substr(f.offset, f.length);
+				std::string raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
 				output.SetValue(8, out_row, Value(RTrim(erpl_idoc::DecodeText(raw, bind.encoding))));
 			} else {
 				// Segment not in the dictionary: one row with the raw trimmed SDATA.

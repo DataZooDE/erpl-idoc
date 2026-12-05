@@ -1,0 +1,118 @@
+# name: test/sql/idoc_utf8_char_widths.test
+# description: a Unicode SAP counts record and field widths in characters (#45) -- in a UTF-8 file
+#              written by its file port, and in SDATA it hands over by RFC
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# test/fixtures/w43_utf8.idoc: written on A4H with the file-port writer's own statements
+# (OPEN DATASET ... IN TEXT MODE ENCODING UTF-8, TRANSFER ... LENGTH SEGLEN + 63;
+# test/e2e/m24_encoding_widths.sh). E1BPSBONEW is 151 characters long and 156 bytes: PASSNAME
+# 'W43 Müller Äöüß' holds five two-byte characters. w43_1100.idoc is the same IDoc in code page
+# 1100, where character and byte widths agree.
+
+# --- reading: every field of the UTF-8 file equals the code page 1100 file's ----------------
+query TT
+SELECT field_name, value FROM sap_idoc_read_fields('test/fixtures/w43_utf8.idoc', 'test/fixtures/flight_dict.csv',
+  framing := 'lf') WHERE value <> '' ORDER BY field_pos;
+----
+AIRLINEID	LH
+CONNECTID	0400
+FLIGHTDATE	20301215
+CUSTOMERID	00000042
+CLASS	Y
+AGENCYNUM	00000055
+PASSNAME	W43 Müller Äöüß
+
+query I
+SELECT count(*) FROM (
+  (SELECT field_pos, value FROM sap_idoc_read_fields('test/fixtures/w43_utf8.idoc', 'test/fixtures/flight_dict.csv'))
+  EXCEPT ALL
+  (SELECT field_pos, value FROM sap_idoc_read_fields('test/fixtures/w43_1100.idoc', 'test/fixtures/flight_dict.csv',
+                                                     encoding := 'latin1')));
+----
+0
+
+query TT
+SELECT passname, passform FROM sap_idoc_read_segment('test/fixtures/w43_utf8.idoc', 'E1BPSBONEW',
+  'test/fixtures/flight_dict.csv', typed := true);
+----
+W43 Müller Äöüß	(empty)
+
+# the generic reader: SDATA is the segment's 1000 characters, the header fields unshifted
+query TII
+SELECT segnam, length(sdata), strlen(sdata) - length(sdata) FROM sap_idoc_read('test/fixtures/w43_utf8.idoc')
+ORDER BY segnum;
+----
+E1SBO_CRE	1000	0
+E1BPSBONEW	1000	5
+
+query I
+SELECT (SELECT list(sdata ORDER BY segnum) FROM sap_idoc_read('test/fixtures/w43_utf8.idoc'))
+     = (SELECT list(sdata ORDER BY segnum) FROM sap_idoc_read('test/fixtures/w43_1100.idoc', encoding := 'latin1'));
+----
+true
+
+# --- decoding records held in a table ---------------------------------------------------------
+statement ok
+CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/w43_utf8.idoc');
+
+query T
+SELECT value FROM sap_idoc_decode_fields('recs', 'test/fixtures/flight_dict.csv') WHERE field_name = 'PASSNAME';
+----
+W43 Müller Äöüß
+
+query TT
+SELECT f.segnam, f.hlevel FROM (SELECT sap_idoc_data_fields(raw_record) AS f FROM recs WHERE record_type = 'D')
+ORDER BY f.segnum;
+----
+E1SBO_CRE	01
+E1BPSBONEW	02
+
+# SDATA as SAP hands it over by RFC (EDID4, IDOC_DATA_REC_40): characters, not padded
+query TT
+SELECT d.passname, d.passform
+FROM (SELECT sap_idoc_decode('E1BPSBONEW',
+        'LH 04002030121500000042Y        00000055' || rpad('W43 Müller Äöüß', 25, ' ') || 'X',
+        'test/fixtures/flight_dict.csv') AS d);
+----
+W43 Müller Äöüß	X
+
+# --- writing: SAP's own shape, byte for byte --------------------------------------------------
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/w43_utf8.idoc') ORDER BY record_index)
+TO '__TEST_DIR__/w43_copy.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/fixtures/flight_dict.csv');
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/w43_copy.idoc'))
+     = (SELECT content FROM read_blob('test/fixtures/w43_utf8.idoc'));
+----
+true
+
+# a segment encoded in SQL is 1000 characters, whatever its bytes
+query II
+SELECT length(s), strlen(s) FROM (SELECT sap_idoc_encode_segment('E1BPSBONEW',
+  {airlineid: 'LH', passname: 'W43 Müller Äöüß', passform: 'X'}, 'test/fixtures/flight_dict.csv') AS s);
+----
+1000	1005
+
+query TT
+SELECT d.passname, d.passform FROM (SELECT sap_idoc_decode('E1BPSBONEW', sap_idoc_encode_segment('E1BPSBONEW',
+  {airlineid: 'LH', passname: 'W43 Müller Äöüß', passform: 'X'}, 'test/fixtures/flight_dict.csv'),
+  'test/fixtures/flight_dict.csv') AS d);
+----
+W43 Müller Äöüß	X
+
+# a record whose characters take more bytes than its width has no place in a fixed-width file
+statement error
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/w43_utf8.idoc'))
+TO '__TEST_DIR__/w43_fixed.idoc' (FORMAT sap_idoc);
+----
+framing
+
+# a fixed-width UTF-8 file written byte for byte (flight_utf8.idoc) still reads as before
+query T
+SELECT passname FROM sap_idoc_read_segment('test/fixtures/flight_utf8.idoc', 'E1BPSBONEW',
+  'test/fixtures/flight_dict.csv', encoding := 'utf-8');
+----
+Müller €

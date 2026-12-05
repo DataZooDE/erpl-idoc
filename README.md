@@ -155,6 +155,10 @@ row order is the order of the file, so always `ORDER BY`.
 COPY (SELECT raw_record FROM sap_idoc_read_raw('template.idoc') ORDER BY record_index)
   TO 'outbound.idoc' (FORMAT sap_idoc);
 
+-- as SAP's file port writes it: one line per record, data records cut to SEGLEN + 63 characters
+COPY (SELECT raw_record FROM sap_idoc_read_raw('template.idoc') ORDER BY record_index)
+  TO 'outbound.idoc' (FORMAT sap_idoc, framing 'lf', dict 'dict.csv');
+
 -- build a new record: reuse the control record from a template (record_type 'C' = control, 'D' = data),
 -- then encode a data record
 COPY (
@@ -318,7 +322,7 @@ still rejected). IDoc-XML input is already text and is never re-decoded.
 
 | `encoding` | Meaning |
 |---|---|
-| `'utf-8'` (default; also `utf8`) | Bytes must be valid UTF-8, otherwise the query fails with a hint instead of returning garbage. Multi-byte characters make a record longer than 1063 bytes, so this suits ASCII or width-preserving files. |
+| `'utf-8'` (default; also `utf8`) | Bytes must be valid UTF-8, otherwise the query fails with a hint instead of returning garbage. A record of exactly 1063 bytes is sliced by byte; a line-framed record holding multi-byte characters (a Unicode SAP's file port) is sliced by character (#45). |
 | `'ascii'` (`us-ascii`) | Every byte must be below `0x80`; anything else fails the query. Use it to detect unexpected high bytes. |
 | `'latin-1'` (`latin1`, `iso-8859-1`) | Byte *N* becomes U+00*N*. This is exactly what SAP does when it reads such a file (`OPEN DATASET … IN LEGACY BINARY MODE`), verified against an A4H system (`test/e2e/m8_encoding.sh`): `0x80` is the control character U+0080, not `€`. |
 | `'cp1252'` (`windows-1252`) | As `latin-1`, except `0x80`–`0x9F` map to `€ ‚ ƒ „ … † ‡ ˆ ‰ Š ‹ Œ Ž ‘ ’ “ ” • – — ˜ ™ š › œ ž Ÿ`. Use it for files produced by Windows tools. SAP itself would read those bytes as latin-1. |
@@ -566,9 +570,13 @@ decode, and IDoc-XML read/write + flat↔XML conversion.
 - **What SAP's file port writes** (measured on A4H, #43): one record per line, the control record 524
   characters, each data record only as long as its segment (`SEGLEN + 63`, not 1063) — `erpl_idoc` pads those
   short lines. Widths are in **characters**: a port with a single-byte code page (e.g. 1100) gives one byte per
-  character, which reads exactly (`encoding := 'latin1'`); a port in Unicode format writes UTF-8, where every
-  umlaut adds a byte, so fields after one are sliced by byte and come out shifted. Use a single-byte code page
-  for files with non-ASCII text until character slicing for UTF-8 lands (`test/fixtures/w43_utf8.idoc`).
+  character (`encoding := 'latin1'`); a port in Unicode format writes UTF-8, where an umlaut is two bytes in one
+  character. Such a record is read by character (#45), as is `SDATA` that SAP hands over by RFC, and
+  `sap_idoc_encode_segment` places values by character, as a Unicode SAP does. A record exactly 524 or 1063
+  *bytes* wide stays byte-sliced, so fixed-width UTF-8 files written byte for byte read as before.
+  To write a file the way the port does, cut data records to their segment with a dictionary:
+  `COPY (…) TO 'out.idoc' (FORMAT sap_idoc, framing 'lf', dict 'dict.csv')` (`test/fixtures/w43_utf8.idoc`
+  comes back byte for byte). A record with multi-byte characters needs line framing.
 - `document_key` restarts per file — join on `(filename, document_key)`.
 - `COPY` writes rows in the order given; always `ORDER BY record_index` (or your own ordering column).
 - `sap_idoc_read_segment` column names are lower-case; `sap_idoc_read_fields` and `sap_idoc_read_xml` return

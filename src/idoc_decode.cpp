@@ -294,7 +294,7 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 				output.SetValue(5, out, Value::INTEGER(static_cast<int32_t>(f.field_pos)));
 				output.SetValue(6, out, Value(f.name));
 				output.SetValue(7, out, f.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(f.datatype));
-				auto raw = sdata.substr(f.offset, f.length);
+				auto raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
 				output.SetValue(8, out, Value(RTrim(erpl_idoc::DecodeText(raw, bind.encoding))));
 			} else {
 				// a segment the dictionary does not know: one row with the whole SDATA, as the reader does

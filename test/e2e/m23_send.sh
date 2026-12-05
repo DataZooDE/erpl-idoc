@@ -32,7 +32,8 @@ CREATE TABLE outbound AS
   UNION ALL SELECT k, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '') FROM range(1, 4) t(k)
   UNION ALL SELECT k, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
       sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
-        customerid: 42, class: 'Y', agencynum: 55, passname: '$RUN-' || k}, '$D'))
+        customerid: 42, class: 'Y', agencynum: 55, passname: '$RUN-' || k || CASE WHEN k = 2 THEN ' Müß' ELSE '' END,
+        passform: CASE WHEN k = 2 THEN 'Frau' ELSE '' END}, '$D'))
   FROM range(1, 3) t(k);
 CREATE TABLE sendable AS SELECT * FROM outbound WHERE document_key NOT IN
   (SELECT document_key FROM sap_idoc_validate('outbound', '$S', '$D') WHERE severity = 'error');
@@ -75,7 +76,10 @@ for _ in $(seq 1 30); do
 done
 e2e_assert_eq "EDIDC: each IDoc once, posted; the invalid one never sent" "$RUN-1=53 $RUN-2=53 $RUN-F=53" "$STATUS"
 BOOKED=$(echo "SELECT string_agg(PASSNAME, ' ' ORDER BY PASSNAME) FROM sap_read_table('SBOOK', FILTER='PASSNAME LIKE ''$RUN-%''');" | sql)
-e2e_assert_eq "SBOOK: one booking per IDoc" "$RUN-1 $RUN-2 $RUN-F" "$BOOKED"
+e2e_assert_eq "SBOOK: one booking per IDoc" "$RUN-1 $RUN-2 Müß $RUN-F" "$BOOKED"
+# #45: a Unicode SAP counts SDATA in characters, so the field after a name with umlauts is not shifted
+FORM=$(echo "SELECT PASSNAME || '|' || PASSFORM FROM sap_read_table('SBOOK', FILTER='PASSNAME LIKE ''$RUN-2%''');" | sql)
+e2e_assert_eq "SBOOK: umlauts in PASSNAME, PASSFORM in place" "$RUN-2 Müß|Frau" "$FORM"
 
 rm -rf "$WORK"
 [ "$E2E_FAILED" -eq 0 ] && echo "send E2E: PASS" || { echo "send E2E: FAIL"; exit 1; }
