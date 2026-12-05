@@ -51,6 +51,7 @@ set(EXTENSION_SOURCES
     src/idoc_typed_reader.cpp
     src/idoc_encoder.cpp
     src/idoc_encode_segment.cpp
+    src/idoc_decode.cpp
     src/idoc_copy.cpp
     src/idoc_macros.cpp
     src/idoc_dict.cpp

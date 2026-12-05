@@ -38,6 +38,7 @@ void RegisterIdocCopyFunction(ExtensionLoader &loader);
 // sap_idoc_encode_control compose raw record bytes that feed COPY (FORMAT idoc).
 void RegisterIdocEncoderFunctions(ExtensionLoader &loader);
 void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader);
+void RegisterIdocDecodeFunctions(ExtensionLoader &loader);
 
 // SQL macros that compose erpl_rfc (sap_idoc_params + sap_idoc_dictionary). Pure
 // SQL — no RFC in C++. Lazily bound, so they load fine without erpl_rfc present.
