@@ -37,6 +37,32 @@ static const IdocScalarMacro IDOC_SCALAR_MACROS[] = {
     {"sap_idoc_params",
      "(idoctyp, cimtyp := '', version := '4') AS "
      "struct_pack(\"PI_IDOCTYP\" := idoctyp, \"PI_CIMTYP\" := cimtyp, \"PI_VERSION\" := version)"},
+    // #41: one constant filter for the SAP-side readers. It carries the WHERE clauses
+    // already built, because sap_read_table / sap_rfc_invoke need them as constants at
+    // bind time; built from literals here, they fold to one.
+    {"sap_idoc_sap_filter",
+     "(mestyp := '', since := NULL, exclusive := false, docnum_from := '', docnum_to := '') AS "
+     "struct_pack( "
+     "  mestyp := mestyp, since := CAST(since AS TIMESTAMP), exclusive := exclusive, "
+     "  docnum_from := CASE WHEN docnum_from = '' THEN '' ELSE lpad(docnum_from, 16, '0') END, "
+     "  docnum_to := CASE WHEN docnum_to = '' THEN '' ELSE lpad(docnum_to, 16, '0') END, "
+     "  edidc_where := CASE WHEN mestyp = '' AND since IS NULL AND docnum_from = '' AND docnum_to = '' "
+     "    THEN error('sap_idoc_sap_filter: give mestyp, since or a docnum range') "
+     "    ELSE concat_ws(' AND ', "
+     "      CASE WHEN mestyp <> '' THEN 'MESTYP EQ ''' || replace(mestyp, '''', '') || '''' END, "
+     "      CASE WHEN since IS NOT NULL THEN "
+     "        '( UPDDAT GT ''' || strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || ''' OR ( UPDDAT EQ ''' || "
+     "        strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || ''' AND UPDTIM ' || CASE WHEN exclusive THEN 'GT' ELSE 'GE' END || "
+     "        ' ''' || strftime(CAST(since AS TIMESTAMP), '%H%M%S') || ''' ) )' END, "
+     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END) END, "
+     "  edids_where := concat_ws(' AND ', "
+     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN since IS NOT NULL THEN 'LOGDAT GE ''' || strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || '''' END), "
+     "  edid4_where := concat_ws(' AND ', "
+     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END)) "},
     {nullptr, nullptr}};
 
 static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
@@ -264,6 +290,67 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "  GROUP BY j.document_key, j.segnum, j.segnam) "
      "SELECT document_key, segnum, segnam, field_name, rule, 'error' AS severity, message "
      "FROM problems ORDER BY document_key, segnum NULLS FIRST, rule "},
+    // #41: EDIDC, one row per IDoc.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_sap_control",
+     {"idoc_filter", nullptr},
+     {{nullptr, nullptr}},
+     "SELECT DOCNUM AS docnum, STATUS AS status, MESTYP AS mestyp, IDOCTP AS idoctyp, CIMTYP AS cimtyp, "
+     "       DIRECT AS direct, MANDT AS mandt, SNDPOR AS sndpor, SNDPRT AS sndprt, SNDPRN AS sndprn, "
+     "       RCVPOR AS rcvpor, RCVPRT AS rcvprt, RCVPRN AS rcvprn, "
+     "       TRY_CAST(CREDAT AS DATE) AS credat, TRY_CAST(CRETIM AS TIME) AS cretim, "
+     "       TRY_CAST(UPDDAT AS DATE) AS upddat, TRY_CAST(UPDTIM AS TIME) AS updtim, ARCKEY AS arckey "
+     "FROM sap_read_table('EDIDC', FILTER=idoc_filter['edidc_where']) "
+     "WHERE idoc_filter['since'] IS NULL "
+     "   OR CASE WHEN idoc_filter['exclusive'] THEN TRY_CAST(UPDDAT AS DATE) + TRY_CAST(UPDTIM AS TIME) > idoc_filter['since'] "
+     "           ELSE TRY_CAST(UPDDAT AS DATE) + TRY_CAST(UPDTIM AS TIME) >= idoc_filter['since'] END "
+     "ORDER BY docnum "},
+    // #41: EDIDS, the status history, message variables filled in.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_sap_status",
+     {"idoc_filter", nullptr},
+     {{nullptr, nullptr}},
+     "WITH s AS (SELECT * FROM sap_read_table('EDIDS', FILTER=idoc_filter['edids_where'])), "
+     "     c AS (SELECT docnum FROM sap_idoc_sap_control(idoc_filter)) "
+     "SELECT s.DOCNUM AS docnum, s.COUNTR AS countr, s.STATUS AS status, "
+     "       TRY_CAST(s.LOGDAT AS DATE) AS logdat, TRY_CAST(s.LOGTIM AS TIME) AS logtim, "
+     "       TRY_CAST(s.CREDAT AS DATE) AS credat, TRY_CAST(s.CRETIM AS TIME) AS cretim, "
+     "       s.STATYP AS statyp, s.STAMID AS stamid, s.STAMNO AS stamno, s.SEGNUM AS segnum, s.SEGFLD AS segfld, "
+     "       s.STAPA1 AS stapa1, s.STAPA2 AS stapa2, s.STAPA3 AS stapa3, s.STAPA4 AS stapa4, s.STATXT AS statxt, "
+     "       trim(regexp_replace(regexp_replace(regexp_replace(regexp_replace( "
+     "         replace(replace(replace(replace(s.STATXT, '&1', trim(s.STAPA1)), '&2', trim(s.STAPA2)), "
+     "                 '&3', trim(s.STAPA3)), '&4', trim(s.STAPA4)), "
+     "         '&', replace(trim(s.STAPA1), '\\', '\\\\')), '&', replace(trim(s.STAPA2), '\\', '\\\\')), "
+     "         '&', replace(trim(s.STAPA3), '\\', '\\\\')), '&', replace(trim(s.STAPA4), '\\', '\\\\'))) AS message "
+     "FROM s WHERE s.DOCNUM IN (SELECT docnum FROM c) "
+     "ORDER BY docnum, countr "},
+    // #41: EDID4 via /SAPDS/RFC_READ_TABLE2, in the sap_idoc_read_raw shape.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_sap_records",
+     {"idoc_filter", nullptr},
+     {{nullptr, nullptr}},
+     "WITH r AS ( "
+     "  SELECT u.WA AS wa "
+     "  FROM sap_rfc_invoke('/SAPDS/RFC_READ_TABLE2', "
+     "         {'QUERY_TABLE': 'EDID4', "
+     "          'FIELDS': [{'FIELDNAME': 'DOCNUM'}, {'FIELDNAME': 'SEGNUM'}, {'FIELDNAME': 'SEGNAM'}, "
+     "                     {'FIELDNAME': 'PSGNUM'}, {'FIELDNAME': 'HLEVEL'}, {'FIELDNAME': 'SDATA'}], "
+     "          'OPTIONS': [{'TEXT': CASE WHEN idoc_filter['edid4_where'] = '' "
+     "                                    THEN error('sap_idoc_sap_records: the filter needs docnum_from / docnum_to') "
+     "                                    ELSE idoc_filter['edid4_where'] END}]}) x, "
+     "       UNNEST(x.TBLOUT2048) AS t(u)), "
+     "     seg AS ( "
+     "  SELECT substr(wa, 1, 16) AS docnum, substr(wa, 17, 6) AS segnum, trim(substr(wa, 23, 30)) AS segnam, "
+     "         substr(wa, 53, 6) AS psgnum, substr(wa, 59, 2) AS hlevel, substr(wa, 61) AS sdata "
+     "  FROM r), "
+     "     c AS (SELECT docnum, mandt FROM sap_idoc_sap_control(idoc_filter)) "
+     "SELECT CAST(seg.docnum AS BIGINT) AS document_key, CAST(seg.segnum AS INTEGER) AS record_index, "
+     "       'D' AS record_type, "
+     "       sap_idoc_encode_data_record(seg.segnam, c.mandt, CAST(seg.docnum AS BIGINT), CAST(seg.segnum AS BIGINT), "
+     "                                   CAST(seg.psgnum AS BIGINT), CAST(seg.hlevel AS BIGINT), seg.sdata) AS raw_record, "
+     "       seg.docnum, seg.segnam, seg.segnum, seg.psgnum, seg.hlevel, seg.sdata "
+     "FROM seg JOIN c USING (docnum) "
+     "ORDER BY document_key, record_index "},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -292,8 +379,13 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Build the IDOCTYPE_READ_COMPLETE import-parameter struct that sap_idoc_dictionary passes to "
 	    "sap_rfc_invoke. Separate from sap_idoc_dictionary because sap_rfc_invoke executes the RFC at "
 	    "BIND time, so its argument must already be constant there; calling this with literals folds to "
-	    "one."};
-	const char *scalar_examples[] = {"sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01')"};
+	    "one.",
+	    "Build the one constant filter the SAP-side readers (sap_idoc_sap_control / _status / _records) take: "
+	    "mestyp, since (a TIMESTAMP watermark on EDIDC's upddat + updtim; inclusive unless exclusive := true), "
+	    "docnum_from / docnum_to. Give literals: the readers pass the WHERE clauses it builds to SAP at bind "
+	    "time."};
+	const char *scalar_examples[] = {"sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01')",
+	                                 "sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP '2026-12-01 00:00:00')"};
 	for (idx_t i = 0; IDOC_SCALAR_MACROS[i].name != nullptr; i++) {
 		auto info = duckdb_compat::ScalarMacroInfo(DEFAULT_SCHEMA, IDOC_SCALAR_MACROS[i].name,
 		                                           IDOC_SCALAR_MACROS[i].definition);
@@ -330,14 +422,31 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "means sound. Rules: unknown_segment, wrong_parent, wrong_hlevel, too_many, mandatory_missing, "
 	    "segnum_not_canonical, docnum_mismatch, mandt_mismatch, idoctyp_mismatch, cimtyp_mismatch, "
 	    "no_control_record, numc_invalid, dats_invalid, tims_invalid, dec_invalid, data_outside_fields. "
-	    "Business rules are SQL joins of your own. Offline."};
+	    "Business rules are SQL joins of your own. Offline.",
+	    "Read IDoc control records from SAP (EDIDC) over erpl_rfc: docnum, status, mestyp, idoctyp, cimtyp, "
+	    "direct, mandt, partners and ports, credat/cretim, upddat/updtim (DATE/TIME) and arckey, for one "
+	    "sap_idoc_sap_filter. Use since/exclusive with the high-water mark of upddat + updtim (SAP stamps it in "
+	    "the system's time zone, UTC on A4H) for incremental pulls. Requires erpl_rfc.",
+	    "Read the status history of IDocs from SAP (EDIDS) over erpl_rfc, for one sap_idoc_sap_filter: one row "
+	    "per status record with statxt and stapa1..4 as stored, and 'message' with the variables filled in "
+	    "(&1..&4 and positional &). Requires erpl_rfc.",
+	    "Read IDoc data records from SAP (EDID4) over erpl_rfc, for a sap_idoc_sap_filter with a docnum range, "
+	    "in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
+	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
+	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "
+	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. Requires erpl_rfc."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
 	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');",
 	    "SELECT * FROM sap_idoc_number('segments', 'flight.structure.parquet');",
 	    "SELECT * FROM sap_idoc_decode_fields('stored_records', 'flight.dict.parquet');",
-	    "SELECT * FROM sap_idoc_validate('outbound', 'flight.structure.parquet', 'flight.dict.parquet');"};
+	    "SELECT * FROM sap_idoc_validate('outbound', 'flight.structure.parquet', 'flight.dict.parquet');",
+	    "SELECT * FROM sap_idoc_sap_control(sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP "
+	    "'2026-12-01 00:00:00'));",
+	    "SELECT docnum, status, message FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '42', "
+	    "docnum_to := '42'));",
+	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'));"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));

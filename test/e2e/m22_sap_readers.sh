@@ -52,8 +52,8 @@ SAP=$(echo "SELECT string_agg(DOCNUM || ':' || STATUS || ':' || IDOCTP || ':' ||
             FROM sap_read_table('EDIDC', FILTER='MESTYP EQ ''FLIGHTBOOKING_CREATEFROMDAT''') WHERE ARCKEY LIKE '$RUN-%';" | sql)
 e2e_assert_eq "control == EDIDC" "$SAP" "$OURS"
 
-TYPES=$(echo "SELECT typeof(upddat) || ',' || typeof(updtim) || ',' || typeof(credat) FROM sap_idoc_sap_control($FILTER) LIMIT 1;" | sql)
-e2e_assert_eq "dates and times are typed" "DATE,TIME,DATE" "$TYPES"
+TYPES=$(echo "SELECT typeof(upddat) || '/' || typeof(updtim) || '/' || typeof(credat) FROM sap_idoc_sap_control($FILTER) LIMIT 1;" | sql)
+e2e_assert_eq "dates and times are typed" "DATE/TIME/DATE" "$TYPES"
 
 read -r DMIN DMAX DFAIL < <(echo "SELECT min(docnum) || ' ' || max(docnum) || ' ' || max(docnum) FILTER (WHERE arckey = '$RUN-3')
                                    FROM sap_idoc_sap_control($FILTER) WHERE arckey LIKE '$RUN-%';" | sql)
@@ -74,10 +74,10 @@ e2e_assert_eq "status by mestyp + watermark covers the run's IDocs" "3" "$N"
 
 # --- records: EDID4 in the sap_idoc_read_raw shape, decoding to what was sent ----------------
 NAME=$(echo "CREATE TABLE stored AS SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '$DMIN', docnum_to := '$DMAX'));
-             SELECT string_agg(DISTINCT value, ',' ORDER BY value) FROM sap_idoc_decode_fields('stored', 'test/fixtures/flight_ext_dict.csv')
+             SELECT string_agg(DISTINCT value, '/' ORDER BY value) FROM sap_idoc_decode_fields('stored', 'test/fixtures/flight_ext_dict.csv')
              WHERE field_name = 'PASSNAME';" | sql)
-e2e_assert_eq "records decode to the passengers that were sent" "$RUN-1,$RUN-2,$RUN-3" "$NAME"
-SHAPE=$(echo "SELECT count(*) || ':' || count(DISTINCT document_key) || ':' || string_agg(DISTINCT record_type, ',')
+e2e_assert_eq "records decode to the passengers that were sent" "$RUN-1/$RUN-2/$RUN-3" "$NAME"
+SHAPE=$(echo "SELECT count(*) || ':' || count(DISTINCT document_key) || ':' || string_agg(DISTINCT record_type, '/')
               FROM stored;" | sql)
 e2e_assert_eq "records: 2 segments x 3 IDocs, data records" "6:3:D" "$SHAPE"
 
