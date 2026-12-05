@@ -46,9 +46,9 @@ static std::unordered_map<std::string, size_t> LoadSegmentLengths(ClientContext 
 		throw BinderException("COPY (FORMAT sap_idoc): cannot read dictionary '%s': %s", dict, res->GetError());
 	}
 	std::unordered_map<std::string, size_t> out;
-	for (idx_t r = 0; r < res->RowCount(); r++) {
-		auto name = res->GetValue(0, r);
-		auto len = res->GetValue(1, r);
+	for (auto &row : duckdb_compat::FetchRows(*res)) {
+		auto &name = row[0];
+		auto &len = row[1];
 		if (name.IsNull() || len.IsNull()) {
 			continue;
 		}
