@@ -56,7 +56,7 @@ COPY (SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROM
 SELECT hlevel || ':' || parseg FROM read_parquet('$WORK/fb.structure.parquet') WHERE segnam = 'Z1ERPLBOOKX';
 SQL
 )
-e2e_assert_eq "structure: extension segment sits under E1BPSBONEW at level 3" "03:E1BPSBONEW" "$(echo "$OUT" | first)"
+e2e_assert_eq "structure: extension segment sits under E1BPSBONEW at level 3" "3:E1BPSBONEW" "$(echo "$OUT" | first)"
 
 # --- 2. business table -> IDoc records ---------------------------------------
 # 1-3 book the setup's flight LH 0400 on 2030-12-15; 4 asks for a flight that does
@@ -94,7 +94,7 @@ CREATE TABLE outbound AS
          sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '',
               'FLIGHTBOOKING_CREATEFROMDAT01', 'ZFLBOOK01X', 'FLIGHTBOOKING_CREATEFROMDAT', '', '', '', '', '',
               'SAPA4H', 'LS', '', 'A4HCLNT001', '', '', 'SAPA4H', 'LS', '', 'A4HCLNT001', '', '',
-              strftime(current_date, '%Y%m%d'), strftime(current_timestamp, '%H%M%S'), '', '', '',
+              '$(date -u +%Y%m%d)', '$(date -u +%H%M%S)', '', '', '',
               '$RUN-' || booking_id, '']) AS raw_record
   FROM bookings
   UNION ALL
@@ -161,20 +161,22 @@ e2e_assert_eq "SBOOK: exactly three bookings, none twice" "3" "$BOOKED"
 # The job persists what it pulled; docnums and the next watermark come from there.
 OUT=$(sql <<SQL
 CREATE TABLE ours AS SELECT * FROM sap_idoc_sap_control($FILTER) WHERE arckey LIKE '$RUN-%';
-SELECT min(docnum) || ',' || max(docnum) || ',' ||
-       (SELECT docnum FROM ours WHERE arckey = '$RUN-4') || ',' ||
+SELECT min(docnum) || '|' || max(docnum) || '|' ||
+       (SELECT docnum FROM ours WHERE arckey = '$RUN-4') || '|' ||
        strftime(max(upddat + updtim), '%Y-%m-%d %H:%M:%S') FROM ours;
 SQL
 )
-IFS=, read -r DOC_MIN DOC_MAX DOC_FAILED NEXT_SINCE <<<"$(echo "$OUT" | tr -d '\r' | grep -v '^$' | head -1)"
+IFS='|' read -r DOC_MIN DOC_MAX DOC_FAILED NEXT_SINCE <<<"$(echo "$OUT" | tr -d '\r"' | grep -v '^$' | head -1)"
 echo "  docnums $DOC_MIN..$DOC_MAX, failed $DOC_FAILED, next watermark $NEXT_SINCE"
 
 OUT=$(sql <<SQL
-SELECT count(*) FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '$DOC_FAILED', docnum_to := '$DOC_FAILED'))
-WHERE status = '51' AND message <> '' AND message NOT LIKE '%travel agency%';
+-- SAP writes the generic BAPI status and the reason as separate 51 records; the reason names the flight
+SELECT count(*) FILTER (WHERE message LIKE '%0400%20301216%') > 0 AND count(*) FILTER (WHERE message LIKE '%travel agency%') = 0
+FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '$DOC_FAILED', docnum_to := '$DOC_FAILED'))
+WHERE status = '51';
 SQL
 )
-e2e_assert_eq "EDIDS: the failed IDoc carries SAP's reason (the flight), not a setup error" "1" "$(echo "$OUT" | first)"
+e2e_assert_eq "EDIDS: the failed IDoc carries SAP's reason (the flight), not a setup error" "true" "$(echo "$OUT" | first)"
 
 OUT=$(sql <<SQL
 -- what SAP stored, decoded with the persisted dictionary, equals what was sent
