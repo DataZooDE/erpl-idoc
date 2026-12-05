@@ -9,6 +9,7 @@
 # Needs test/e2e/setup_a4h_idoc.sh.
 source "$(dirname "${BASH_SOURCE[0]}")/e2e_common.sh"
 e2e_preflight
+e2e_flight_fixture
 
 RUN="RD$(date +%s | tail -c 8)"
 WORK="$(mktemp -d)"
