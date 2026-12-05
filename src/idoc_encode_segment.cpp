@@ -28,6 +28,7 @@
 #include "idoc_doc.hpp"
 #include "idoc_format.hpp"
 #include "idoc_functions.hpp"
+#include "idoc_scalar_compat.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -76,8 +77,8 @@ idx_t Utf8Length(const std::string &s) {
 	return n;
 }
 
-unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, ScalarFunction &bound_function,
-                                           vector<unique_ptr<Expression>> &arguments) {
+unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
+                                           LogicalType &return_type) {
 	if (!arguments[0]->IsFoldable() || !arguments[2]->IsFoldable()) {
 		throw BinderException("sap_idoc_encode_segment: segnam and dict must be constant (the dictionary is "
 		                      "read once per call site)");
@@ -89,7 +90,7 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, ScalarFunctio
 	}
 	auto segnam = segnam_v.ToString();
 	auto dict = dict_v.ToString();
-	if (arguments[1]->return_type.id() != LogicalTypeId::STRUCT) {
+	if (idoc_compat::ExpressionType(*arguments[1]).id() != LogicalTypeId::STRUCT) {
 		throw BinderException("sap_idoc_encode_segment: values must be a STRUCT, e.g. {airlineid: 'LH'}");
 	}
 
@@ -100,7 +101,7 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, ScalarFunctio
 		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + probe->GetError());
 	}
 	std::string decimals_expr = "NULL";
-	for (auto &col : probe->names) {
+	for (auto &col : duckdb_compat::ResultNames(*probe)) {
 		if (StringUtil::Lower(col) == "decimals") {
 			decimals_expr = "TRY_CAST(\"" + StringUtil::Replace(col, "\"", "\"\"") + "\" AS BIGINT)";
 		}
@@ -131,10 +132,11 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, ScalarFunctio
 
 	auto bind = make_uniq<EncodeSegmentBindData>();
 	bind->segnam = segnam;
-	for (auto &child : StructType::GetChildTypes(arguments[1]->return_type)) {
-		auto it = by_name.find(Upper(child.first));
+	for (auto &child : StructType::GetChildTypes(idoc_compat::ExpressionType(*arguments[1]))) {
+		auto field = duckdb_compat::Str(child.first);
+		auto it = by_name.find(Upper(field));
 		if (it == by_name.end()) {
-			throw BinderException("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(child.first));
+			throw BinderException("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(field));
 		}
 		bind->rules.push_back(it->second);
 	}
@@ -231,8 +233,7 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 }
 
 void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
-	auto &bind = func_expr.bind_info->Cast<EncodeSegmentBindData>();
+	auto &bind = idoc_compat::BindData(state)->Cast<EncodeSegmentBindData>();
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::vector<int64_t> offsets, lengths;
 		std::vector<std::string> values;
@@ -261,7 +262,8 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	ScalarFunction fun("sap_idoc_encode_segment", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
-	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun), EncodeSegmentBind);
+	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun),
+	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
 	RegisterDocScalarFunction(
 	    loader, std::move(fun),
 	    "Build a 1000-character SDATA payload for one segment from typed values: struct fields are matched "
