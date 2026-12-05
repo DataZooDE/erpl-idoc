@@ -15,8 +15,8 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 # ---------------------------------------------------------------------------
 
 # Run every SQL test one-by-one against the debug unittest binary (the runner
-# only accepts a single test path per invocation). Live-SAP tests self-skip
-# unless the ERPL_SAP_* env vars are set (see test/sql/*_e2e.test).
+# only accepts a single test path per invocation). These tests are offline;
+# the live-SAP tests are the test/e2e/m*.sh scripts (`make e2e`).
 UNITTEST=build/debug/test/unittest
 .PHONY: sql_tests
 sql_tests: debug
@@ -58,6 +58,14 @@ core_tests:
 .PHONY: e2e
 e2e: debug
 	@for s in test/e2e/m*.sh; do echo "== $$s =="; bash "$$s" || exit 1; done
+
+# The Definition of Done for the IDoc send/receive issues: one realistic integration
+# run per backend x unit type. Needs test/e2e/setup_a4h_idoc.sh run once on a4h.
+.PHONY: e2e_dod
+e2e_dod: debug
+	@for b in nwrfc proto; do for u in trfc bgrfc; do \
+		echo "== DoD backend=$$b unit=$$u =="; ERPL_RFC_BACKEND=$$b UNIT=$$u bash test/e2e/dod_golden_flightbooking.sh || exit 1; \
+	done; done
 
 # Mass-produce a corpus of standard IDoc types from the live A4H system (via erpl-adt)
 # for performance/compatibility testing. Choose the output format with FORMAT and the

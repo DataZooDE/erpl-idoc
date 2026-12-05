@@ -16,13 +16,14 @@ export ERPL_SAP_ASHOST="${ERPL_SAP_ASHOST:-localhost}"
 export ERPL_SAP_SYSNR="${ERPL_SAP_SYSNR:-00}"
 export ERPL_SAP_CLIENT="${ERPL_SAP_CLIENT:-001}"
 export ERPL_SAP_USER="${ERPL_SAP_USER:-DEVELOPER}"
-export ERPL_SAP_PASSWORD="${ERPL_SAP_PASSWORD:-ABAPtr2023#00}"
+export ERPL_SAP_PASSWORD="${ERPL_SAP_PASSWORD:-ABAPtr2025#SP00}"
 export ERPL_SAP_LANG="${ERPL_SAP_LANG:-EN}"
 
 # --- locate the extensions ---------------------------------------------------
-ERPL_RFC_EXTENSION="${ERPL_RFC_EXTENSION:-/home/jr/Projects/datazoo/erpl/build/debug/repository/v1.5.4/linux_amd64/erpl_rfc.duckdb_extension}"
+ERPL_REPO="${ERPL_REPO:-$(cd "$REPO_ROOT/../erpl" 2>/dev/null && pwd)}"
+ERPL_RFC_EXTENSION="${ERPL_RFC_EXTENSION:-$(ls "$ERPL_REPO"/build/debug/repository/*/*/erpl_rfc.duckdb_extension 2>/dev/null | sort -V | tail -1)}"
 ERPL_IDOC_EXTENSION="${ERPL_IDOC_EXTENSION:-$REPO_ROOT/build/debug/extension/erpl_idoc/erpl_idoc.duckdb_extension}"
-NWRFC_LIB="${NWRFC_LIB:-/home/jr/Projects/datazoo/erpl/nwrfcsdk/linux/lib}"
+NWRFC_LIB="${NWRFC_LIB:-$ERPL_REPO/nwrfcsdk/linux/lib}"
 DUCKDB="${DUCKDB:-$REPO_ROOT/build/debug/duckdb}"
 
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:$NWRFC_LIB"
