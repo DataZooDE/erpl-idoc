@@ -50,8 +50,15 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{nullptr, nullptr}},
      "WITH raw AS (SELECT PE_HEADER, PT_FIELDS, PT_SEGMENTS "
      "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params)), "
-     "     segs AS (SELECT s.SEGMENTTYP AS seg, s.SEGMENTDEF AS segdef "
-     "              FROM raw, UNNEST(PT_SEGMENTS) AS t(s)) "
+     "     segs AS (SELECT s.SEGMENTTYP AS seg, s.SEGMENTDEF AS segdef, s.MUSTFL = 'X' AS mustfl "
+     "              FROM raw, UNNEST(PT_SEGMENTS) AS t(s)), "
+     // #36: the segment structures store every field as CHAR, so the decimals of a
+     // DEC/CURR/QUAN field live on its domain (DD01L). One constant read of all
+     // decimal domains (~1500 rows on A4H) -- a per-field filter cannot be built
+     // here, since sap_read_table's arguments must be constant at bind time.
+     "     dom AS (SELECT DOMNAME AS domname, CAST(DECIMALS AS INTEGER) AS decimals "
+     "             FROM sap_read_table('DD01L', FILTER='AS4LOCAL = ''A'' AND DATATYPE IN (''DEC'',''CURR'',''QUAN'')', "
+     "                                 COLUMNS=['DOMNAME', 'DECIMALS'])) "
      "SELECT params['PI_IDOCTYP'] AS idoctyp, params['PI_CIMTYP'] AS cimtyp, "
      "       (SELECT PE_HEADER.RELEASED FROM raw) AS release, "
      "       f.SEGMENTTYP AS segnam, "
@@ -59,8 +66,48 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "       CAST(f.FIELD_POS AS INTEGER) AS field_pos, f.FIELDNAME AS field_name, "
      "       CAST(f.BYTE_FIRST AS INTEGER) AS \"offset\", CAST(f.EXTLEN AS INTEGER) AS length, "
      "       f.DATATYPE AS datatype, f.ROLLNAME AS data_element, f.DESCRP AS description, "
-     "       false AS mandatory "
+     "       coalesce((SELECT mustfl FROM segs WHERE seg = f.SEGMENTTYP LIMIT 1), false) AS mandatory, "
+     "       CASE WHEN f.DATATYPE IN ('DEC', 'CURR', 'QUAN') "
+     "            THEN (SELECT decimals FROM dom WHERE dom.domname = f.DOMNAME) END AS decimals "
      "FROM raw, UNNEST(PT_FIELDS) AS t(f) ORDER BY segnam, field_pos"},
+    // #36: the segment tree. One row per segment of the (extended) type, in SAP's
+    // order (nr), with its parent, level, occurrences and mandatory flag.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_structure",
+     {"params", nullptr},
+     {{nullptr, nullptr}},
+     "WITH raw AS (SELECT PE_HEADER, PT_SEGMENTS "
+     "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params)) "
+     "SELECT params['PI_IDOCTYP'] AS idoctyp, params['PI_CIMTYP'] AS cimtyp, "
+     "       (SELECT PE_HEADER.RELEASED FROM raw) AS release, "
+     "       s.SEGMENTTYP AS segnam, s.SEGMENTDEF AS segdef, CAST(s.NR AS INTEGER) AS nr, "
+     "       s.PARSEG AS parseg, CAST(s.HLEVEL AS INTEGER) AS hlevel, s.MUSTFL = 'X' AS mandatory, "
+     "       CAST(s.OCCMIN AS BIGINT) AS occmin, CAST(s.OCCMAX AS BIGINT) AS occmax "
+     "FROM raw, UNNEST(PT_SEGMENTS) AS t(s) ORDER BY nr"},
+    // #36: structural problems of a segment structure relation (file or table), one row
+    // each; empty = sound. Offline, no RFC.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_structure_validate",
+     {"src", nullptr},
+     {{nullptr, nullptr}},
+     "WITH RECURSIVE s AS (SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
+     "                            CAST(occmin AS BIGINT) AS occmin, CAST(occmax AS BIGINT) AS occmax "
+     "                     FROM query_table(src)), "
+     "     names AS (SELECT DISTINCT segnam, hlevel FROM s), "
+     "     walk(start, cur, depth) AS ( "
+     "       SELECT segnam, parseg, 1 FROM s WHERE parseg <> '' "
+     "       UNION "
+     "       SELECT w.start, p.parseg, w.depth + 1 FROM walk w JOIN s p ON p.segnam = w.cur "
+     "       WHERE p.parseg <> '' AND w.depth <= (SELECT count(*) FROM s)), "
+     "     problems AS ( "
+     "       SELECT segnam, 'duplicate segment' AS problem FROM s GROUP BY segnam HAVING count(*) > 1 "
+     "       UNION ALL SELECT segnam, 'unknown parent' FROM s "
+     "                 WHERE parseg <> '' AND parseg NOT IN (SELECT segnam FROM names) "
+     "       UNION ALL SELECT segnam, 'occmin > occmax' FROM s WHERE occmin > occmax "
+     "       UNION ALL SELECT s.segnam, 'hlevel is not the parent''s + 1' FROM s JOIN names p ON p.segnam = s.parseg "
+     "                 WHERE s.hlevel <> p.hlevel + 1 "
+     "       UNION ALL SELECT start, 'parent cycle' FROM walk WHERE cur = start) "
+     "SELECT DISTINCT segnam, problem FROM problems ORDER BY segnam, problem"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -102,9 +149,20 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Fetch and normalise a segment dictionary (SPEC B4 schema: segnam, field_pos, field_name, offset, "
 	    "length, datatype) from a live SAP system over erpl_rfc. 'params' must be a struct carrying "
 	    "PI_IDOCTYP/PI_CIMTYP/PI_VERSION -- build it with sap_idoc_params. Requires erpl_rfc to be loaded; "
-	    "on a SAP-less host use a persisted dictionary file instead."};
+	    "on a SAP-less host use a persisted dictionary file instead. 'mandatory' is the segment's flag; "
+	    "'decimals' (DEC/CURR/QUAN only) is the field's domain's, so typed := true returns DECIMAL.",
+	    "Fetch the segment structure of an IDoc type (basic, or extended with cimtyp) from a live SAP system "
+	    "over erpl_rfc: one row per segment -- idoctyp, cimtyp, release, segnam, segdef, nr, parseg, hlevel, "
+	    "mandatory, occmin, occmax. The tree sap_idoc_number and sap_idoc_validate work from; persist it to "
+	    "Parquet or CSV for offline use. Requires erpl_rfc.",
+	    "Validate a segment structure relation (a file or a table, e.g. one persisted from "
+	    "sap_idoc_structure): one row per problem -- duplicate segment, unknown parent, parent cycle, "
+	    "occmin > occmax, hlevel is not the parent's + 1. An empty result means the structure is sound. "
+	    "Offline; no SAP needed."};
 	const char *table_examples[] = {
-	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));"};
+	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
+	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
+	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));
