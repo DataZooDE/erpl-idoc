@@ -320,9 +320,88 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 
+// --- sap_idoc_control_fields / sap_idoc_data_fields --------------------------------------
+// A record BLOB's header fields as a STRUCT, decoded per the source encoding and right-trimmed
+// (SDATA keeps its full width, so what lies outside the dictionary's fields stays visible).
+
+template <size_t N>
+LogicalType RecordStruct(const std::array<erpl_idoc::FieldSpec, N> &fields) {
+	child_list_t<LogicalType> children;
+	for (auto &f : fields) {
+		children.emplace_back(StringUtil::Lower(f.name), LogicalType::VARCHAR);
+	}
+	return LogicalType::STRUCT(std::move(children));
+}
+
+template <size_t N>
+void RecordFieldsFun(DataChunk &args, Vector &result, const std::array<erpl_idoc::FieldSpec, N> &fields,
+                     bool keep_last_untrimmed) {
+	for (idx_t row = 0; row < args.size(); row++) {
+		auto raw_v = args.data[0].GetValue(row);
+		if (raw_v.IsNull()) {
+			result.SetValue(row, Value(result.GetType()));
+			continue;
+		}
+		auto encoding = erpl_idoc::TextEncoding::UTF8;
+		if (args.ColumnCount() > 1) {
+			auto e = args.data[1].GetValue(row);
+			if (!e.IsNull()) {
+				encoding = CheckedEncodingParam(e);
+			}
+		}
+		auto rec = StringValue::Get(raw_v);
+		child_list_t<Value> values;
+		for (idx_t i = 0; i < N; i++) {
+			auto text = erpl_idoc::DecodeText(GetFieldRaw(rec, fields[i]), encoding);
+			bool last = i + 1 == N;
+			values.emplace_back(StringUtil::Lower(fields[i].name),
+			                    Value(last && keep_last_untrimmed ? text : RTrim(text)));
+		}
+		result.SetValue(row, Value::STRUCT(std::move(values)));
+	}
+	if (args.size() == 1) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+void ControlFieldsFun(DataChunk &args, ExpressionState &, Vector &result) {
+	RecordFieldsFun(args, result, erpl_idoc::EDI_DC40_FIELDS, false);
+}
+
+void DataFieldsFun(DataChunk &args, ExpressionState &, Vector &result) {
+	RecordFieldsFun(args, result, erpl_idoc::EDI_DD40_FIELDS, true);
+}
+
 } // namespace
 
 void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
+	{
+		ScalarFunctionSet set("sap_idoc_control_fields");
+		auto type = RecordStruct(erpl_idoc::EDI_DC40_FIELDS);
+		set.AddFunction(ScalarFunction({LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
+		set.AddFunction(ScalarFunction({LogicalType::BLOB, LogicalType::VARCHAR}, type,
+		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
+		RegisterDocScalarFunctionSet(
+		    loader, std::move(set),
+		    "The 36 EDI_DC40 fields of a control record (a raw_record BLOB, as sap_idoc_read_raw returns it) as a "
+		    "STRUCT of right-trimmed text: tabnam, mandt, docnum, ..., idoctyp, cimtyp, mestyp, ..., arckey, serial.",
+		    {"SELECT sap_idoc_control_fields(raw_record).idoctyp FROM sap_idoc_read_raw('x.idoc') WHERE "
+		     "record_type = 'C'"},
+		    {"raw_record", "encoding"});
+	}
+	{
+		ScalarFunctionSet set("sap_idoc_data_fields");
+		auto type = RecordStruct(erpl_idoc::EDI_DD40_FIELDS);
+		set.AddFunction(ScalarFunction({LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
+		set.AddFunction(ScalarFunction({LogicalType::BLOB, LogicalType::VARCHAR}, type,
+		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
+		RegisterDocScalarFunctionSet(
+		    loader, std::move(set),
+		    "The EDI_DD40 fields of a data record (a raw_record BLOB) as a STRUCT: segnam, mandt, docnum, segnum, "
+		    "psgnum, hlevel (right-trimmed) and sdata (its full 1000 characters).",
+		    {"SELECT sap_idoc_data_fields(raw_record).segnam FROM sap_idoc_read_raw('x.idoc') WHERE record_type = 'D'"},
+		    {"raw_record", "encoding"});
+	}
 	const char *description =
 	    "Decode one segment's SDATA into named fields with the dictionary -- the columns sap_idoc_read_segment "
 	    "returns, as a STRUCT. With typed = true, DATS/TIMS become DATE/TIME and DEC/CURR/QUAN a DECIMAL "
