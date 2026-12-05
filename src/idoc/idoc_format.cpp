@@ -71,6 +71,19 @@ Framing DetectFraming(const std::string &data) {
 	throw std::runtime_error("Unable to detect IDoc framing (neither contiguous fixed-width nor LF/CRLF-terminated)");
 }
 
+
+// SAP's file port writes a data record only as long as its segment -- TRANSFER ... LENGTH
+// SEGLEN + 63, one line each (FORM WRITE_TO_FILE of IDOCS_OUTPUT_TO_FILE; captured on A4H,
+// test/fixtures/w43_1100.idoc). A line-framed data record shorter than the full width is
+// therefore padded with blanks, which is what the missing tail of SDATA is. Anything longer
+// than a record, a control record of another width, or a line shorter than a data record's
+// header stays an error.
+static void PadShortDataRecord(std::string &line) {
+	if (!IsControlRecord(line) && line.size() < DATA_RECORD_LEN && line.size() >= DATA_HEADER_LEN) {
+		line.resize(DATA_RECORD_LEN, ' ');
+	}
+}
+
 std::vector<std::string> SplitRecords(const std::string &data, Framing framing) {
 	if (framing == Framing::FIXED) {
 		std::vector<std::string> out;
@@ -98,6 +111,7 @@ std::vector<std::string> SplitRecords(const std::string &data, Framing framing) 
 		if (framing == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 			line.pop_back();
 		}
+		PadShortDataRecord(line);
 		// Validate record geometry so malformed terminated records fail early with a
 		// clear error rather than surfacing as bad rows downstream.
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
@@ -324,6 +338,7 @@ bool RecordStreamer::Next(IdocRecord &out) {
 		if (framing_ == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 			line.pop_back();
 		}
+		PadShortDataRecord(line);
 		if (!lenient_) {
 			size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
 			if (line.size() != expected) {
@@ -338,6 +353,7 @@ bool RecordStreamer::Next(IdocRecord &out) {
 	if (framing_ == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 		line.pop_back();
 	}
+	PadShortDataRecord(line);
 	if (!lenient_) {
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
 		if (line.size() != expected) {
