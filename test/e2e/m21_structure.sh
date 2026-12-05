@@ -3,7 +3,10 @@
 # type, and sap_idoc_dictionary carries decimals and the segment's mandatory flag.
 #
 # Oracles, read independently of the macros:
-#   - the tree: EDISYN, SAP's expanded syntax table per (IDOCTYP, CIMTYP) -- what WE30 shows
+#   - the tree: EDISYN, SAP's expanded syntax table per (IDOCTYP, CIMTYP) -- what WE30 shows --
+#     and IDOCSYN for a basic type SAP has not expanded. IDOCTYPE_READ_COMPLETE adds one
+#     segment neither lists: E1IDOCENHANCEMENT, the generic enhancement segment every type
+#     accepts, last, at level 1. It is kept: inbound processing accepts it.
 #   - decimals: the field's domain in DD01L (the segment structures store every field
 #     as CHAR, so DD03L of the segment says 0; the domain is where 15,2 lives)
 # Needs test/e2e/setup_a4h_idoc.sh (creates ZFLBOOK01X).
@@ -36,28 +39,33 @@ FROM sap_read_table('EDISYN', FILTER='IDOCTYP = ''FLIGHTBOOKING_CREATEFROMDAT01'
 ORDER BY CAST(POSNO AS INTEGER);
 SQL
 )
-e2e_assert_eq "structure (FLIGHTBOOKING + ZFLBOOK01X) == EDISYN" "$SAP" "$OURS"
+ENH="$(echo "$OURS" | tail -1)"
+e2e_assert_eq "the generic enhancement segment comes last" "5|E1IDOCENHANCEMENT||1|1|999999" "$ENH"
+e2e_assert_eq "structure (FLIGHTBOOKING + ZFLBOOK01X) == EDISYN" "$SAP" "$(echo "$OURS" | grep -v E1IDOCENHANCEMENT)"
 e2e_assert_eq "the extension segment sits under E1BPSBONEW at level 3" "3|Z1ERPLBOOKX|E1BPSBONEW|3|1|1" \
 	"$(echo "$OURS" | grep Z1ERPLBOOKX)"
 
-# --- a larger basic type: ACC_BILLING02 --------------------------------------------
+# --- a larger basic type: ACC_BILLING02 (SAP's own tree: level-2 segments, no parent) ---
 N_OURS=$(q <<'SQL'
 .mode csv
 .header off
-SELECT count(*) || ':' || count(*) FILTER (WHERE parseg = '') || ':' || max(hlevel)
-FROM sap_idoc_structure(sap_idoc_params('ACC_BILLING02'));
+SELECT nr || '|' || segnam || '|' || parseg || '|' || hlevel || '|' || occmin || '|' || occmax
+FROM sap_idoc_structure(sap_idoc_params('ACC_BILLING02')) WHERE segnam <> 'E1IDOCENHANCEMENT' ORDER BY nr;
 SQL
 )
 N_SAP=$(q <<'SQL'
 .mode csv
 .header off
-SELECT count(*) || ':' || count(*) FILTER (WHERE PARSEG = '') || ':' || max(CAST(HLEVEL AS INTEGER))
-FROM sap_read_table('EDISYN', FILTER='IDOCTYP = ''ACC_BILLING02'' AND CIMTYP = ''''');
+SELECT CAST(NR AS INTEGER) || '|' || SEGTYP || '|' || PARSEG || '|' || CAST(HLEVEL AS INTEGER) || '|' ||
+       CAST(OCCMIN AS BIGINT) || '|' || CAST(OCCMAX AS BIGINT)
+FROM sap_read_table('IDOCSYN', FILTER='IDOCTYP = ''ACC_BILLING02''') ORDER BY CAST(NR AS INTEGER);
 SQL
 )
-e2e_assert_eq "structure (ACC_BILLING02) == EDISYN (count:roots:depth)" "$N_SAP" "$N_OURS"
+e2e_assert_eq "structure (ACC_BILLING02) == IDOCSYN" "$N_SAP" "$N_OURS"
 
 # --- mandatory comes from the segment definition, not hard-coded false -------------
+# From IDOCTYPE_READ_COMPLETE's MUSTFL. (IDOCSYN/EDISYN carry MUSTFL blank for these
+# BAPI-generated segments; the API is what WE60 documents and what this follows.)
 MAND=$(q <<'SQL'
 .mode csv
 .header off
@@ -65,7 +73,7 @@ SELECT string_agg(segnam || '=' || mandatory, ' ' ORDER BY nr)
 FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));
 SQL
 )
-e2e_assert_eq "mandatory segments" "E1SBO_CRE=true E1BPSBONEW=true Z1ERPLBOOKX=false E1BPPAREX=false" "$MAND"
+e2e_assert_eq "mandatory segments" "E1SBO_CRE=true E1BPSBONEW=true Z1ERPLBOOKX=false E1BPPAREX=false E1IDOCENHANCEMENT=false" "$MAND"
 FMAND=$(q <<'SQL'
 .mode csv
 .header off
@@ -116,7 +124,7 @@ SELECT (SELECT count(*) FROM read_parquet('$WORK/s.parquet')) || ':' ||
        (SELECT decimals FROM read_parquet('$WORK/d.parquet') WHERE field_name = 'FARE');
 SQL
 } | "$DUCKDB" -unsigned 2>&1 | tr -d '\r' | grep -v '^$')
-e2e_assert_eq "persisted structure + dictionary read back without erpl_rfc" "4:2" "$OFFLINE"
+e2e_assert_eq "persisted structure + dictionary read back without erpl_rfc" "5:2" "$OFFLINE"
 rm -rf "$WORK"
 
 [ "$E2E_FAILED" -eq 0 ] && echo "structure E2E: PASS" || { echo "structure E2E: FAIL"; exit 1; }

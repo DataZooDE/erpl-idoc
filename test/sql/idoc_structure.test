@@ -1,0 +1,53 @@
+# name: test/sql/idoc_structure.test
+# description: the segment structure relation (#36): a persisted structure is usable offline,
+#              and sap_idoc_structure_validate reports structural problems
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- the persisted structure of FLIGHTBOOKING_CREATEFROMDAT01 + ZFLBOOK01X (from A4H) ---
+query TTIIT
+SELECT segnam, coalesce(parseg, '-'), hlevel, nr, mandatory::VARCHAR FROM 'test/fixtures/flight_ext.structure.csv' ORDER BY nr;
+----
+E1SBO_CRE	-	1	1	true
+E1BPSBONEW	E1SBO_CRE	2	2	true
+Z1ERPLBOOKX	E1BPSBONEW	3	3	false
+E1BPPAREX	E1SBO_CRE	2	4	false
+E1IDOCENHANCEMENT	-	1	5	false
+
+# a sound structure reports nothing, from a file and from a table
+query I
+SELECT count(*) FROM sap_idoc_structure_validate('test/fixtures/flight_ext.structure.csv');
+----
+0
+
+statement ok
+CREATE TABLE good AS SELECT * FROM 'test/fixtures/flight_ext.structure.csv';
+
+query I
+SELECT count(*) FROM sap_idoc_structure_validate('good');
+----
+0
+
+# --- a broken one reports exactly the seeded problems ---------------------------------
+statement ok
+CREATE TABLE bad AS SELECT * FROM (VALUES
+    ('ROOT',  1, '',      1, 1, 1),
+    ('KID',   2, 'ROOT',  3, 1, 1),     -- level skips one
+    ('ORPH',  3, 'NONE',  2, 1, 1),     -- parent does not exist
+    ('MANY',  4, 'ROOT',  2, 5, 2),     -- occmin > occmax
+    ('A',     5, 'B',     2, 1, 1),     -- A and B are each other's parent
+    ('B',     6, 'A',     3, 1, 1),
+    ('ROOT',  7, '',      1, 1, 1)      -- listed twice
+) t(segnam, nr, parseg, hlevel, occmin, occmax);
+
+query TT
+SELECT segnam, problem FROM sap_idoc_structure_validate('bad') ORDER BY segnam, problem;
+----
+A	hlevel is not the parent's + 1
+A	parent cycle
+B	parent cycle
+KID	hlevel is not the parent's + 1
+MANY	occmin > occmax
+ORPH	unknown parent
+ROOT	duplicate segment
