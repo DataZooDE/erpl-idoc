@@ -1,0 +1,205 @@
+# name: test/sql/idoc_validate.test
+# description: sap_idoc_validate checks IDoc records against the structure and the dictionary (#40)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- a clean IDoc, built in SQL: FLIGHTBOOKING_CREATEFROMDAT01 + ZFLBOOK01X -----------
+statement ok
+CREATE TABLE good AS
+SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
+       sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                'ZFLBOOK01X', 'FLIGHTBOOKING_CREATEFROMDAT']) AS raw_record
+UNION ALL SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
+UNION ALL SELECT 1, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+    sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+                            customerid: 42, class: 'Y', agencynum: 55, passname: 'X'}, 'test/fixtures/flight_ext_dict.csv'))
+UNION ALL SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3,
+    sap_idoc_encode_segment('Z1ERPLBOOKX', {ticketref: 'T', fare: 12.5, paydate: DATE '2026-12-01'},
+                            'test/fixtures/flight_ext_dict.csv'));
+
+statement ok
+CREATE MACRO check_rules(t) AS TABLE
+  SELECT document_key, segnam, rule, severity FROM sap_idoc_validate(t, 'test/fixtures/flight_ext.structure.csv',
+                                                                  'test/fixtures/flight_ext_dict.csv');
+
+query I
+SELECT count(*) FROM check_rules('good');
+----
+0
+
+# the columns
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM sap_idoc_validate('good',
+  'test/fixtures/flight_ext.structure.csv', 'test/fixtures/flight_ext_dict.csv'));
+----
+document_key,segnum,segnam,field_name,rule,severity,message
+
+# --- structure ------------------------------------------------------------------------
+statement ok
+CREATE TABLE r_unknown AS SELECT * FROM good UNION ALL
+  SELECT 1, 4, 'D', sap_idoc_encode_data_record('E1NOSUCH', '001', 0, 4, 1, 2, '');
+
+query TTT
+SELECT segnam, rule, severity FROM check_rules('r_unknown');
+----
+E1NOSUCH	unknown_segment	error
+
+statement ok
+CREATE TABLE r_parent AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 1, 3, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_parent');
+----
+Z1ERPLBOOKX	wrong_parent
+
+statement ok
+CREATE TABLE r_hlevel AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 2, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_hlevel');
+----
+Z1ERPLBOOKX	wrong_hlevel
+
+statement ok
+CREATE TABLE r_occmax AS SELECT * FROM good UNION ALL
+  SELECT 1, 4, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 4, 2, 3, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_occmax');
+----
+Z1ERPLBOOKX	too_many
+
+statement ok
+CREATE TABLE r_mandatory AS SELECT * FROM good WHERE record_index IN (0, 1);
+
+query TT
+SELECT segnam, rule FROM check_rules('r_mandatory');
+----
+E1BPSBONEW	mandatory_missing
+
+statement ok
+CREATE TABLE r_segnum AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 5, 2, 3, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_segnum');
+----
+Z1ERPLBOOKX	segnum_not_canonical
+
+# --- envelope ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE r_docnum AS SELECT * FROM good WHERE record_index <> 1 UNION ALL
+  SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 77, 1, 0, 1, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_docnum');
+----
+E1SBO_CRE	docnum_mismatch
+
+statement ok
+CREATE TABLE r_mandt AS SELECT * FROM good WHERE record_index <> 1 UNION ALL
+  SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '800', 0, 1, 0, 1, '');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_mandt');
+----
+E1SBO_CRE	mandt_mismatch
+
+statement ok
+CREATE TABLE r_type AS SELECT * FROM good WHERE record_index <> 0 UNION ALL
+  SELECT 1, 0, 'C', sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'ORDERS05', 'ZOTHER']);
+
+query TT
+SELECT coalesce(segnam, '-'), rule FROM check_rules('r_type') ORDER BY rule;
+----
+-	cimtyp_mismatch
+-	idoctyp_mismatch
+
+statement ok
+CREATE TABLE r_nocontrol AS SELECT * FROM good WHERE record_index <> 0;
+
+query TT
+SELECT coalesce(segnam, '-'), rule FROM check_rules('r_nocontrol');
+----
+-	no_control_record
+
+# --- values (from the dictionary) -------------------------------------------------------
+statement ok
+CREATE MACRO with_sbonew(sdata) AS TABLE
+  SELECT * FROM good WHERE record_index <> 2 UNION ALL
+  SELECT 1, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2, sdata);
+
+statement ok
+CREATE TABLE r_numc AS SELECT * FROM with_sbonew('LH 04X02030121500000042Y        00000055X');
+
+query TTT
+SELECT segnam, rule, string_agg(field_name, ',') FROM sap_idoc_validate('r_numc', 'test/fixtures/flight_ext.structure.csv',
+  'test/fixtures/flight_ext_dict.csv') GROUP BY ALL;
+----
+E1BPSBONEW	numc_invalid	CONNECTID
+
+statement ok
+CREATE TABLE r_dats AS SELECT * FROM with_sbonew('LH 04002030133200000042Y        00000055X');
+
+query TT
+SELECT rule, field_name FROM sap_idoc_validate('r_dats', 'test/fixtures/flight_ext.structure.csv',
+  'test/fixtures/flight_ext_dict.csv');
+----
+dats_invalid	FLIGHTDATE
+
+statement ok
+CREATE TABLE r_dec AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3,
+    rpad('T', 25, ' ') || rpad('12,50', 17, ' ') || '20261201');
+
+query TT
+SELECT rule, field_name FROM sap_idoc_validate('r_dec', 'test/fixtures/flight_ext.structure.csv',
+  'test/fixtures/flight_ext_dict.csv');
+----
+dec_invalid	FARE
+
+statement ok
+CREATE TABLE r_scale AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3,
+    rpad('T', 25, ' ') || rpad('12.505', 17, ' ') || '20261201');
+
+query TT
+SELECT rule, field_name FROM sap_idoc_validate('r_scale', 'test/fixtures/flight_ext.structure.csv',
+  'test/fixtures/flight_ext_dict.csv');
+----
+dec_invalid	FARE
+
+statement ok
+CREATE TABLE r_outside AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3,
+    rpad('T', 25, ' ') || rpad('12.50', 17, ' ') || '20261201' || '  stray');
+
+query TT
+SELECT segnam, rule FROM check_rules('r_outside');
+----
+Z1ERPLBOOKX	data_outside_fields
+
+# --- files ------------------------------------------------------------------------------------
+# flight.idoc carries real booking data: it validates clean, values included.
+query I
+SELECT count(*) FROM sap_idoc_validate('test/fixtures/flight.idoc',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+----
+0
+
+# The corpus IDocs are written by SAP (zcl_erpl_idoc_gen) with the real segment structure but
+# SDATA filled with the segment's name ("structural fill, no business data"), so their structure
+# and envelope must be clean while their field values are rightly reported.
+foreach t ACC_BILLING02 ADRMAS03 ALEAUD01 ALEREQ01 BANK_CREATE01 FLIGHTBOOKING_CREATEFROMDAT01 TXTRAW01 WPUBON01 WPUWBW01
+
+query I
+SELECT count(*) FROM sap_idoc_validate('test/fixtures/idocs/${t}.idoc', 'test/fixtures/idocs/${t}.structure.csv',
+                                       'test/fixtures/idocs/${t}.dict.csv')
+WHERE rule NOT IN ('numc_invalid', 'dats_invalid', 'tims_invalid', 'dec_invalid', 'data_outside_fields');
+----
+0
+
+endloop
