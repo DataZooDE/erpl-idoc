@@ -6,14 +6,23 @@
 
 #include "idoc_functions.hpp"
 #include "idoc_format.hpp"
+#include "idoc_dict_source.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb_compat.hpp"
+
+#include <unordered_map>
 
 namespace duckdb {
 
 using erpl_idoc::Framing;
 
 // ---------------------------------------------------------------------------
-// COPY (<relation>) TO '<path>' (FORMAT idoc [, framing 'fixed'|'lf'|'crlf'])
+// COPY (<relation>) TO '<path>' (FORMAT idoc [, framing 'fixed'|'lf'|'crlf'] [, dict '<dictionary>'])
+//
+// With a dictionary, each data record is written only as long as its segment -- SEGLEN + 63
+// characters, SEGLEN being where the segment's last field ends -- which is what SAP's file
+// port writes (#43, #45). A record in character widths (multi-byte UTF-8) is cut by
+// character, so a UTF-8 file comes out as a Unicode SAP writes it.
 //
 // The relation must be a single BLOB/VARCHAR column of raw records (as produced by
 // sap_idoc_read_raw, or composed by the typed writer). The writer frames them into a
@@ -23,8 +32,35 @@ using erpl_idoc::Framing;
 
 struct IdocWriteBindData : public TableFunctionData {
 	Framing framing = Framing::FIXED;
-	bool validate = true; // reject records that are not 524 (control) or 1063 (data) bytes
+	bool validate = true; // reject records that are not 524 (control) or 1063 (data) wide
+	// SEGNAM (upper case) -> SEGLEN, from the 'dict' option; empty without it
+	std::unordered_map<std::string, size_t> segment_lengths;
 };
+
+static std::unordered_map<std::string, size_t> LoadSegmentLengths(ClientContext &context, const std::string &dict) {
+	Connection con(*context.db);
+	auto res = con.Query("SELECT upper(trim(CAST(segnam AS VARCHAR))), max(CAST(\"offset\" AS BIGINT) + "
+	                     "CAST(\"length\" AS BIGINT)) FROM " +
+	                     DictSource(dict) + " GROUP BY 1");
+	if (res->HasError()) {
+		throw BinderException("COPY (FORMAT sap_idoc): cannot read dictionary '%s': %s", dict, res->GetError());
+	}
+	std::unordered_map<std::string, size_t> out;
+	for (idx_t r = 0; r < res->RowCount(); r++) {
+		auto name = res->GetValue(0, r);
+		auto len = res->GetValue(1, r);
+		if (name.IsNull() || len.IsNull()) {
+			continue;
+		}
+		auto n = len.GetValue<int64_t>();
+		if (n < 0 || n > static_cast<int64_t>(erpl_idoc::SDATA_LEN)) {
+			throw BinderException("COPY (FORMAT sap_idoc): segment %s ends at %lld, past SDATA's 1000",
+			                      name.ToString(), (long long)n);
+		}
+		out[name.ToString()] = static_cast<size_t>(n);
+	}
+	return out;
+}
 
 // A local target is written to `<target>.erpl_idoc.tmp` and renamed into place only
 // in Finalize, so a COPY that fails mid-stream never leaves a file behind, whether or
@@ -77,11 +113,17 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 		const std::string key = duckdb_compat::Str(opt.first);
 		if (StringUtil::CIEquals(key, "framing")) {
 			result->framing = erpl_idoc::FramingFromString(ParseSingleStringOption(opt.second, key));
+		} else if (StringUtil::CIEquals(key, "dict")) {
+			result->segment_lengths = LoadSegmentLengths(context, ParseSingleStringOption(opt.second, key));
 		} else if (StringUtil::CIEquals(key, "validate")) {
 			result->validate = opt.second.empty() || opt.second[0].IsNull() || BooleanValue::Get(opt.second[0]);
 		} else {
 			throw BinderException("COPY (FORMAT sap_idoc): unrecognized option \"%s\"", key);
 		}
+	}
+	if (!result->segment_lengths.empty() && result->framing == Framing::FIXED) {
+		throw BinderException("COPY (FORMAT sap_idoc): records cut to their segment (dict) need line framing; "
+		                      "pass framing 'lf' or 'crlf'");
 	}
 	return std::move(result);
 }
@@ -138,17 +180,33 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 		if (!vdata.validity.RowIsValid(idx)) {
 			continue;
 		}
-		auto &rec = records[idx];
+		std::string rec = records[idx].GetString();
+		const bool chars = erpl_idoc::IsCharWidth(rec, erpl_idoc::NominalRecordLen(rec));
 		if (bind.validate) {
-			auto n = rec.GetSize();
-			if (n != erpl_idoc::CONTROL_RECORD_LEN && n != erpl_idoc::DATA_RECORD_LEN) {
+			// bytes, or characters for a record in character widths (#45)
+			auto n = chars ? erpl_idoc::TextWidth(rec) : rec.size();
+			if (chars ? n != erpl_idoc::NominalRecordLen(rec)
+			          : (n != erpl_idoc::CONTROL_RECORD_LEN && n != erpl_idoc::DATA_RECORD_LEN)) {
 				throw InvalidInputException(
-				    "COPY (FORMAT sap_idoc): record is %llu bytes; expected 524 (control) or 1063 (data). "
+				    "COPY (FORMAT sap_idoc): record is %llu %s wide; expected 524 (control) or 1063 (data). "
 				    "Pass (validate false) to write non-standard records.",
-				    (unsigned long long)n);
+				    (unsigned long long)n, chars ? "characters" : "bytes");
 			}
 		}
-		WriteAll(*state.handle, qc, rec.GetData(), rec.GetSize());
+		if (chars && bind.framing == Framing::FIXED) {
+			throw InvalidInputException(
+			    "COPY (FORMAT sap_idoc): a record holds multi-byte UTF-8 characters, so it is %llu bytes for "
+			    "%llu characters and has no place in a fixed-width file; pass framing 'lf' or 'crlf'",
+			    (unsigned long long)rec.size(), (unsigned long long)erpl_idoc::TextWidth(rec));
+		}
+		if (!bind.segment_lengths.empty() && !erpl_idoc::IsControlRecord(rec)) {
+			auto segnam = erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec, erpl_idoc::EDI_DD40_FIELDS[0]));
+			auto it = bind.segment_lengths.find(StringUtil::Upper(segnam));
+			if (it != bind.segment_lengths.end()) {
+				rec = erpl_idoc::FitWidth(rec, erpl_idoc::DATA_HEADER_LEN + it->second);
+			}
+		}
+		WriteAll(*state.handle, qc, rec.data(), rec.size());
 		if (term_len) {
 			WriteAll(*state.handle, qc, term, term_len);
 		}

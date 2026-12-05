@@ -62,8 +62,37 @@ std::vector<std::string> SplitRecords(const std::string &data, Framing framing);
 // Re-join raw records into a file image with the given framing (inverse of Split).
 std::string JoinRecords(const std::vector<std::string> &records, Framing framing);
 
+// ---- Widths: bytes or characters (#45) ------------------------------------------
+// SAP counts widths in characters. In a single-byte code page that is the byte count; a
+// Unicode SAP writing UTF-8 (its file port in text mode, SDATA handed over by RFC) puts a
+// two-byte 'ü' into one character of a field. A record is held as its file's bytes, so it is
+// read in characters exactly when it is valid UTF-8 with a multi-byte character and its byte
+// length is not the nominal width; a record exactly as many bytes wide as nominal is in byte
+// widths (the fixed-width files erpl_idoc has always written), whatever it contains.
+
+// The number of characters of valid UTF-8 text holding a multi-byte character; npos for
+// anything else (ASCII, or bytes that are not UTF-8, such as latin-1).
+size_t Utf8MultibyteChars(const std::string &s);
+
+// True if `s` is measured in characters rather than bytes, given its nominal width.
+bool IsCharWidth(const std::string &s, size_t nominal);
+
+// The width of `s` in the units it is measured in: characters for multi-byte UTF-8, else bytes.
+size_t TextWidth(const std::string &s);
+
+// `length` units at `offset`, in the units `s` is measured in (see IsCharWidth); clamped to
+// the end of `s`, like std::string::substr.
+std::string SliceField(const std::string &s, size_t nominal, size_t offset, size_t length);
+
+// Pads `s` with blanks, or cuts it, to `width` units (characters for multi-byte UTF-8).
+std::string FitWidth(const std::string &s, size_t width);
+
+// The nominal width of a record: 524 for a control record, else 1063.
+size_t NominalRecordLen(const std::string &record);
+
 // Raw fixed-width field slice — exact bytes, no trimming (preserves trailing spaces
-// so generic round-trip is the identity). Bounds-checked.
+// so generic round-trip is the identity). Bounds-checked. Offsets count characters in a
+// record measured in characters (IsCharWidth against NominalRecordLen).
 std::string GetFieldRaw(const std::string &record, const FieldSpec &spec);
 
 // Convenience: raw field by name over a field table. Throws if name not found.

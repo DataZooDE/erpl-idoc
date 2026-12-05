@@ -206,7 +206,7 @@ static unique_ptr<GlobalTableFunctionState> ToXmlInit(ClientContext &context, Ta
 					std::string val;
 					if (fr.offset >= 0 && fr.length >= 0 &&
 					    static_cast<size_t>(fr.offset + fr.length) <= sdata.size()) {
-						val = erpl_idoc::RTrim(erpl_idoc::DecodeText(sdata.substr(fr.offset, fr.length), bind.encoding));
+						val = erpl_idoc::RTrim(erpl_idoc::DecodeText(erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, fr.offset, fr.length), bind.encoding));
 					}
 					seg.fields.push_back(XmlField{fr.field_name, val});
 				}

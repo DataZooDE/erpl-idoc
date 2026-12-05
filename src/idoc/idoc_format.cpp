@@ -78,10 +78,21 @@ Framing DetectFraming(const std::string &data) {
 // therefore padded with blanks, which is what the missing tail of SDATA is. Anything longer
 // than a record, a control record of another width, or a line shorter than a data record's
 // header stays an error.
+// A UTF-8 file of a Unicode SAP counts that width in characters (#45; w43_utf8.idoc): such a line
+// is padded to 1063 characters. A line of exactly 1063 bytes is a full record already.
 static void PadShortDataRecord(std::string &line) {
-	if (!IsControlRecord(line) && line.size() < DATA_RECORD_LEN && line.size() >= DATA_HEADER_LEN) {
-		line.resize(DATA_RECORD_LEN, ' ');
+	if (IsControlRecord(line) || line.size() == DATA_RECORD_LEN) {
+		return;
 	}
+	auto width = TextWidth(line);
+	if (width < DATA_RECORD_LEN && width >= DATA_HEADER_LEN) {
+		line.append(DATA_RECORD_LEN - width, ' ');
+	}
+}
+
+// A line-framed record has its full width in bytes or, in multi-byte UTF-8, in characters.
+static bool HasRecordWidth(const std::string &line, size_t expected) {
+	return line.size() == expected || (IsCharWidth(line, expected) && TextWidth(line) == expected);
 }
 
 std::vector<std::string> SplitRecords(const std::string &data, Framing framing) {
@@ -115,7 +126,7 @@ std::vector<std::string> SplitRecords(const std::string &data, Framing framing) 
 		// Validate record geometry so malformed terminated records fail early with a
 		// clear error rather than surfacing as bad rows downstream.
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-		if (line.size() != expected) {
+		if (!HasRecordWidth(line, expected)) {
 			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(out.size()) +
 			                         ": got " + std::to_string(line.size()) + " bytes, expected " +
 			                         std::to_string(expected));
@@ -138,7 +149,104 @@ std::string JoinRecords(const std::vector<std::string> &records, Framing framing
 	return out;
 }
 
+size_t Utf8MultibyteChars(const std::string &s) {
+	size_t chars = 0;
+	bool multibyte = false;
+	const auto *p = reinterpret_cast<const unsigned char *>(s.data());
+	const size_t n = s.size();
+	for (size_t i = 0; i < n; chars++) {
+		unsigned char c = p[i];
+		size_t len;
+		uint32_t cp;
+		if (c < 0x80) {
+			i++;
+			continue;
+		} else if ((c & 0xE0) == 0xC0) {
+			len = 2, cp = c & 0x1F;
+		} else if ((c & 0xF0) == 0xE0) {
+			len = 3, cp = c & 0x0F;
+		} else if ((c & 0xF8) == 0xF0) {
+			len = 4, cp = c & 0x07;
+		} else {
+			return std::string::npos;
+		}
+		if (len > n - i) {
+			return std::string::npos;
+		}
+		for (size_t k = 1; k < len; k++) {
+			if ((p[i + k] & 0xC0) != 0x80) {
+				return std::string::npos;
+			}
+			cp = (cp << 6) | (p[i + k] & 0x3F);
+		}
+		// overlong forms, surrogates and code points past U+10FFFF are not UTF-8
+		static const uint32_t min_cp[5] = {0, 0, 0x80, 0x800, 0x10000};
+		if (cp < min_cp[len] || (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+			return std::string::npos;
+		}
+		multibyte = true;
+		i += len;
+	}
+	return multibyte ? chars : std::string::npos;
+}
+
+bool IsCharWidth(const std::string &s, size_t nominal) {
+	return s.size() != nominal && Utf8MultibyteChars(s) != std::string::npos;
+}
+
+size_t TextWidth(const std::string &s) {
+	auto chars = Utf8MultibyteChars(s);
+	return chars == std::string::npos ? s.size() : chars;
+}
+
+// The byte position of character `chars` of valid UTF-8 text (its end if it is shorter).
+static size_t Utf8BytePos(const std::string &s, size_t from, size_t chars) {
+	size_t i = from;
+	while (i < s.size() && chars > 0) {
+		i++;
+		while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) {
+			i++;
+		}
+		chars--;
+	}
+	return i;
+}
+
+std::string SliceField(const std::string &s, size_t nominal, size_t offset, size_t length) {
+	if (!IsCharWidth(s, nominal)) {
+		return offset >= s.size() ? std::string() : s.substr(offset, length);
+	}
+	size_t start = Utf8BytePos(s, 0, offset);
+	return s.substr(start, Utf8BytePos(s, start, length) - start);
+}
+
+std::string FitWidth(const std::string &s, size_t width) {
+	auto chars = Utf8MultibyteChars(s);
+	if (chars == std::string::npos) {
+		std::string out = s.substr(0, width);
+		out.resize(width, ' ');
+		return out;
+	}
+	if (chars >= width) {
+		return s.substr(0, Utf8BytePos(s, 0, width));
+	}
+	return s + std::string(width - chars, ' ');
+}
+
+size_t NominalRecordLen(const std::string &record) {
+	return IsControlRecord(record) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
+}
+
 std::string GetFieldRaw(const std::string &record, const FieldSpec &spec) {
+	if (IsCharWidth(record, NominalRecordLen(record))) {
+		auto width = TextWidth(record);
+		if (spec.offset > width || spec.length > width - spec.offset) {
+			throw std::runtime_error(std::string("field '") + spec.name + "' at offset " +
+			                         std::to_string(spec.offset) + " length " + std::to_string(spec.length) +
+			                         " exceeds record width " + std::to_string(width) + " characters");
+		}
+		return SliceField(record, NominalRecordLen(record), spec.offset, spec.length);
+	}
 	// Overflow-safe: never form offset+length (which can wrap for adversarial specs).
 	if (spec.offset > record.size() || spec.length > record.size() - spec.offset) {
 		throw std::runtime_error(std::string("field '") + spec.name + "' at offset " +
@@ -341,7 +449,7 @@ bool RecordStreamer::Next(IdocRecord &out) {
 		PadShortDataRecord(line);
 		if (!lenient_) {
 			size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-			if (line.size() != expected) {
+			if (!HasRecordWidth(line, expected)) {
 				throw std::runtime_error("malformed terminated IDoc record: got " + std::to_string(line.size()) +
 				                         " bytes, expected " + std::to_string(expected));
 			}
@@ -356,7 +464,7 @@ bool RecordStreamer::Next(IdocRecord &out) {
 	PadShortDataRecord(line);
 	if (!lenient_) {
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-		if (line.size() != expected) {
+		if (!HasRecordWidth(line, expected)) {
 			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(record_index_) + ": got " +
 			                         std::to_string(line.size()) + " bytes, expected " + std::to_string(expected));
 		}
@@ -528,7 +636,10 @@ std::string EncodeSdata(const std::vector<int64_t> &offsets, const std::vector<i
 	if (offsets.size() != lengths.size() || offsets.size() != values.size()) {
 		throw std::runtime_error("EncodeSdata: offsets/lengths/values length mismatch");
 	}
-	std::string sdata(SDATA_LEN, ' ');
+	// One cell per character position: a value is placed by character (#45), so a two-byte
+	// UTF-8 'ü' takes one position, as in a Unicode SAP. A value that is not UTF-8 (latin-1
+	// bytes) is placed byte by byte, as before.
+	std::vector<std::string> cells(SDATA_LEN, " ");
 	for (size_t i = 0; i < offsets.size(); i++) {
 		// Overflow-safe bounds test (never form offset+length on int64 inputs).
 		if (offsets[i] < 0 || lengths[i] < 0 || offsets[i] > static_cast<int64_t>(SDATA_LEN) ||
@@ -536,8 +647,23 @@ std::string EncodeSdata(const std::vector<int64_t> &offsets, const std::vector<i
 			throw std::runtime_error("EncodeSdata: field at offset " + std::to_string(offsets[i]) +
 			                         " length " + std::to_string(lengths[i]) + " exceeds SDATA bounds");
 		}
-		FieldSpec spec{"", static_cast<size_t>(offsets[i]), static_cast<size_t>(lengths[i])};
-		SetFieldRaw(sdata, spec, values[i]);
+		const auto &v = values[i];
+		const bool utf8 = Utf8MultibyteChars(v) != std::string::npos;
+		size_t pos = 0;
+		for (size_t k = 0; k < static_cast<size_t>(lengths[i]); k++) {
+			std::string cell = " ";
+			if (pos < v.size()) {
+				size_t next = utf8 ? Utf8BytePos(v, pos, 1) : pos + 1;
+				cell = v.substr(pos, next - pos);
+				pos = next;
+			}
+			cells[static_cast<size_t>(offsets[i]) + k] = std::move(cell);
+		}
+	}
+	std::string sdata;
+	sdata.reserve(SDATA_LEN);
+	for (auto &c : cells) {
+		sdata += c;
 	}
 	return sdata;
 }
@@ -551,7 +677,9 @@ std::string EncodeDataRecord(const std::string &segnam, const std::string &mandt
 	SetFieldRaw(rec, EDI_DD40_FIELDS[3], ZeroPad(segnum, 6));     // SEGNUM(6)
 	SetFieldRaw(rec, EDI_DD40_FIELDS[4], ZeroPad(psgnum, 6));     // PSGNUM(6)
 	SetFieldRaw(rec, EDI_DD40_FIELDS[5], ZeroPad(hlevel, 2));     // HLEVEL(2)
-	SetFieldRaw(rec, EDI_DD40_FIELDS[6], sdata);                  // SDATA(1000)
+	// SDATA(1000), in characters when it holds multi-byte UTF-8 (#45)
+	rec.resize(DATA_HEADER_LEN);
+	rec += FitWidth(sdata, SDATA_LEN);
 	return rec;
 }
 
