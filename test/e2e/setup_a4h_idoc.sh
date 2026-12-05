@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent A4H setup for the IDoc send/receive e2e tests (m20+): the inbound
 # partner profile for FLIGHTBOOKING_CREATEFROMDAT (process code BAPI, immediate)
-# and a future flight to book on. Deploys and runs test/e2e/abap/zcl_erpl_idoc_setup
+# a future flight to book on, and an extended type ZFLBOOK01X (segment Z1ERPLBOOKX). Deploys and runs test/e2e/abap/zcl_erpl_idoc_setup
 # via erpl-adt. Safe to run before every e2e run; prints KEY=ok|created|ERROR.
 #
 # Not run automatically by `make e2e`: it changes the shared a4h system.
@@ -19,5 +19,5 @@ ADT source write ZCL_ERPL_IDOC_SETUP --type CLAS --file test/e2e/abap/zcl_erpl_i
 OUT=$(ADT object run ZCL_ERPL_IDOC_SETUP 2>&1)
 echo "$OUT"
 echo "$OUT" | grep -q 'ERROR' && exit 1
-echo "$OUT" | grep -q '^FLIGHT=' || exit 1
+echo "$OUT" | grep -q '^EXTENSION_MESTYP=' || exit 1
 exit 0
