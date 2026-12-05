@@ -108,6 +108,36 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "                 WHERE s.hlevel <> p.hlevel + 1 "
      "       UNION ALL SELECT start, 'parent cycle' FROM walk WHERE cur = start) "
      "SELECT DISTINCT segnam, problem FROM problems ORDER BY segnam, problem"},
+    // #37: SEGNUM / PSGNUM / HLEVEL of each segment, from the structure. `rel` is a table
+    // (or file) with document_key, ord (order within the document) and segnam; every
+    // other column passes through. PSGNUM is the nearest earlier segment of the parent's
+    // type in the same document.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_number",
+     {"rel", "structure", nullptr},
+     {{nullptr, nullptr}},
+     "WITH s0 AS (SELECT *, row_number() OVER (PARTITION BY document_key ORDER BY ord) AS __segnum "
+     "            FROM query_table(rel)), "
+     "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
+     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query_table(structure)), "
+     "     j AS (SELECT s0.*, st.__parseg, st.__hlevel FROM s0 LEFT JOIN st ON st.__seg = s0.segnam), "
+     "     par AS (SELECT c.document_key AS __dk, c.__segnum AS __sn, max(p.__segnum) AS __psg "
+     "             FROM j c JOIN j p ON p.document_key = c.document_key AND p.segnam = c.__parseg "
+     "                              AND p.__segnum < c.__segnum "
+     "             WHERE c.__parseg <> '' GROUP BY ALL) "
+     "SELECT COLUMNS(c -> c NOT IN ('__segnum', '__parseg', '__hlevel', '__dk', '__sn', '__psg', "
+     "                              'segnum', 'psgnum', 'hlevel')), "
+     "       CAST(j.__segnum AS INTEGER) AS segnum, "
+     "       CAST(CASE WHEN j.__hlevel IS NULL "
+     "                 THEN error('sap_idoc_number: document ' || j.document_key || ': segment ' || j.segnam || "
+     "                            ' is not in the structure') "
+     "                 WHEN j.__parseg = '' THEN 0 "
+     "                 ELSE coalesce(par.__psg, error('sap_idoc_number: document ' || j.document_key || "
+     "                      ': segment ' || j.segnam || ' (position ' || j.__segnum || ') comes before its parent ' "
+     "                      || j.__parseg)) END AS INTEGER) AS psgnum, "
+     "       j.__hlevel AS hlevel "
+     "FROM j LEFT JOIN par ON par.__dk = j.document_key AND par.__sn = j.__segnum "
+     "ORDER BY j.document_key, j.__segnum"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -158,11 +188,17 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Validate a segment structure relation (a file or a table, e.g. one persisted from "
 	    "sap_idoc_structure): one row per problem -- duplicate segment, unknown parent, parent cycle, "
 	    "occmin > occmax, hlevel is not the parent's + 1. An empty result means the structure is sound. "
-	    "Offline; no SAP needed."};
+	    "Offline; no SAP needed.",
+	    "Number the segments of IDocs from the segment structure: rel (a table or file) has document_key, "
+	    "ord (the order within the document) and segnam; the result adds segnum (1..n), psgnum (the nearest "
+	    "earlier segment of the parent's type, 0 for a root) and hlevel (from the structure), and keeps every "
+	    "other column. A segment before its parent, or one not in the structure, is an error naming the "
+	    "document. Offline."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
-	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');"};
+	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');",
+	    "SELECT * FROM sap_idoc_number('segments', 'flight.structure.parquet');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));

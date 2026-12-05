@@ -1,0 +1,73 @@
+# name: test/sql/idoc_number.test
+# description: sap_idoc_number derives SEGNUM / PSGNUM / HLEVEL from the segment structure (#37)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- every corpus IDoc: renumbered from (document, order, segment name) alone, the numbers
+#     SAP wrote come back. IDocs from the generated corpus (scripts/gen_idoc_corpus.sh),
+#     structures captured from A4H with sap_idoc_structure; both kept in test/fixtures/idocs.
+
+foreach t ACC_BILLING02 ADRMAS03 ALEAUD01 ALEREQ01 BANK_CREATE01 FLIGHTBOOKING_CREATEFROMDAT01 TXTRAW01 WPUBON01 WPUWBW01
+
+statement ok
+CREATE OR REPLACE TABLE segs AS
+SELECT document_key, CAST(trim(segnum) AS INTEGER) AS ord, segnam, sdata,
+       CAST(trim(segnum) AS INTEGER) AS sap_segnum, CAST(trim(psgnum) AS INTEGER) AS sap_psgnum,
+       CAST(trim(hlevel) AS INTEGER) AS sap_hlevel
+FROM sap_idoc_read('test/fixtures/idocs/${t}.idoc');
+
+query I
+SELECT count(*) FILTER (WHERE segnum = sap_segnum AND psgnum = sap_psgnum AND hlevel = sap_hlevel) = count(*)
+       AND count(*) > 0
+FROM sap_idoc_number('segs', 'test/fixtures/idocs/${t}.structure.csv');
+----
+true
+
+endloop
+
+# --- byte for byte: flight.idoc's data records, rebuilt from segnam + order --------
+statement ok
+CREATE TABLE flight_segs AS SELECT document_key, CAST(segnum AS INTEGER) AS ord, segnam, mandt, docnum, sdata
+FROM sap_idoc_read('test/fixtures/flight.idoc');
+
+query I
+SELECT count(*) FILTER (WHERE n.rec = r.raw_record) || '/' || count(*)
+FROM (SELECT document_key, segnum,
+             sap_idoc_encode_data_record(segnam, mandt, docnum::BIGINT, segnum, psgnum, hlevel, sdata) AS rec
+      FROM sap_idoc_number('flight_segs', 'test/fixtures/flight_ext.structure.csv')) n
+JOIN sap_idoc_read_raw('test/fixtures/flight.idoc') r ON r.document_key = n.document_key AND r.record_index = n.segnum;
+----
+2/2
+
+# columns other than the numbering pass through
+statement ok
+CREATE TABLE ext AS SELECT * FROM (VALUES (7, 1, 'E1SBO_CRE', 'a'), (7, 2, 'E1BPSBONEW', 'b'), (7, 3, 'Z1ERPLBOOKX', 'c'),
+                         (7, 4, 'E1BPPAREX', 'd'), (7, 5, 'E1BPPAREX', 'e')) t(document_key, ord, segnam, payload);
+
+query TIIII
+SELECT segnam, segnum, psgnum, hlevel, payload FROM sap_idoc_number('ext', 'test/fixtures/flight_ext.structure.csv')
+ORDER BY segnum;
+----
+E1SBO_CRE	1	0	1	a
+E1BPSBONEW	2	1	2	b
+Z1ERPLBOOKX	3	2	3	c
+E1BPPAREX	4	1	2	d
+E1BPPAREX	5	1	2	e
+
+# --- errors name the document and the segment --------------------------------------
+statement ok
+CREATE TABLE orphan AS SELECT * FROM (VALUES (9, 1, 'E1BPSBONEW'), (9, 2, 'E1SBO_CRE')) t(document_key, ord, segnam);
+
+statement ok
+CREATE TABLE unknown AS SELECT * FROM (VALUES (9, 1, 'E1SBO_CRE'), (9, 2, 'E1NOSUCH')) t(document_key, ord, segnam);
+
+statement error
+SELECT * FROM sap_idoc_number('orphan', 'test/fixtures/flight_ext.structure.csv');
+----
+document 9: segment E1BPSBONEW (position 1) comes before its parent E1SBO_CRE
+
+statement error
+SELECT * FROM sap_idoc_number('unknown', 'test/fixtures/flight_ext.structure.csv');
+----
+document 9: segment E1NOSUCH is not in the structure
