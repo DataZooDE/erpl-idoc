@@ -1,0 +1,280 @@
+// sap_idoc_encode_segment(segnam, values STRUCT, dict) -> SDATA (#38)
+//
+// Places typed values at the dictionary's offsets, formatted the way SAP writes them
+// into a segment, so the write side takes the same types the typed read returns:
+//
+//   DATS  <- DATE      YYYYMMDD
+//   TIMS  <- TIME      HHMMSS
+//   NUMC  <- integer/text, zero-padded to the field
+//   DEC/CURR/QUAN <- a number, left-justified with every decimal of the field's
+//                    domain and a trailing minus -- what SAP's generated BAPI-ALE
+//                    outbound produces (MOVE-CORRESPONDING, then CONDENSE; e.g.
+//                    ALE_ACC_BILLING_POST on A4H)
+//   anything else  <- its text
+//
+// A value that does not fit is refused, never truncated: a cut amount or name is
+// wrong data SAP would accept. Segment and dictionary are constant per call site, so
+// the dictionary is read once, at bind time.
+#include "duckdb.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/connection.hpp"
+#include "duckdb/common/types/time.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+
+#include "duckdb_compat.hpp"
+#include "erpl_idoc_banner.hpp"
+#include "idoc_dict_source.hpp"
+#include "idoc_doc.hpp"
+#include "idoc_format.hpp"
+#include "idoc_functions.hpp"
+#include "idoc_scalar_compat.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace duckdb {
+
+namespace {
+
+struct EncodeRule {
+	std::string name;     // upper case
+	int64_t offset = 0;
+	int64_t length = 0;
+	std::string datatype; // upper case
+	int64_t decimals = -1;
+};
+
+struct EncodeSegmentBindData : public FunctionData {
+	std::string segnam;
+	// struct child index -> rule; one entry per child of the input struct
+	vector<EncodeRule> rules;
+
+	unique_ptr<FunctionData> Copy() const override {
+		auto copy = make_uniq<EncodeSegmentBindData>();
+		copy->segnam = segnam;
+		copy->rules = rules;
+		return std::move(copy);
+	}
+	bool Equals(const FunctionData &other) const override {
+		auto &o = other.Cast<EncodeSegmentBindData>();
+		return segnam == o.segnam && rules.size() == o.rules.size();
+	}
+};
+
+std::string Upper(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	return s;
+}
+
+idx_t Utf8Length(const std::string &s) {
+	idx_t n = 0;
+	for (unsigned char c : s) {
+		if ((c & 0xC0) != 0x80) {
+			n++;
+		}
+	}
+	return n;
+}
+
+unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
+                                           LogicalType &return_type) {
+	if (!arguments[0]->IsFoldable() || !arguments[2]->IsFoldable()) {
+		throw BinderException("sap_idoc_encode_segment: segnam and dict must be constant (the dictionary is "
+		                      "read once per call site)");
+	}
+	auto segnam_v = ExpressionExecutor::EvaluateScalar(context, *arguments[0]);
+	auto dict_v = ExpressionExecutor::EvaluateScalar(context, *arguments[2]);
+	if (segnam_v.IsNull() || dict_v.IsNull()) {
+		throw BinderException("sap_idoc_encode_segment: segnam and dict must not be NULL");
+	}
+	auto segnam = segnam_v.ToString();
+	auto dict = dict_v.ToString();
+	if (idoc_compat::ExpressionType(*arguments[1]).id() != LogicalTypeId::STRUCT) {
+		throw BinderException("sap_idoc_encode_segment: values must be a STRUCT, e.g. {airlineid: 'LH'}");
+	}
+
+	Connection con(*context.db);
+	// `decimals` is optional in a dictionary (older or hand-written ones lack it).
+	auto probe = con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0");
+	if (probe->HasError()) {
+		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + probe->GetError());
+	}
+	std::string decimals_expr = "NULL";
+	for (auto &col : duckdb_compat::ResultNames(*probe)) {
+		if (StringUtil::Lower(col) == "decimals") {
+			decimals_expr = "TRY_CAST(\"" + StringUtil::Replace(col, "\"", "\"\"") + "\" AS BIGINT)";
+		}
+	}
+	auto result = con.Query("SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " +
+	                        DictSource(dict) + " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) +
+	                        "') ORDER BY field_pos");
+	if (result->HasError()) {
+		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + result->GetError());
+	}
+	std::map<std::string, EncodeRule> by_name;
+	for (auto &row : duckdb_compat::FetchRows(*result)) {
+		EncodeRule rule;
+		rule.name = Upper(row[0].ToString());
+		rule.offset = row[1].GetValue<int64_t>();
+		rule.length = row[2].GetValue<int64_t>();
+		rule.datatype = row[3].IsNull() ? "" : Upper(row[3].ToString());
+		rule.decimals = row[4].IsNull() ? -1 : row[4].GetValue<int64_t>();
+		if (rule.offset < 0 || rule.length < 0 ||
+		    rule.offset + rule.length > static_cast<int64_t>(erpl_idoc::SDATA_LEN)) {
+			throw BinderException("sap_idoc_encode_segment: field %s-%s lies outside SDATA", segnam, rule.name);
+		}
+		by_name[rule.name] = rule;
+	}
+	if (by_name.empty()) {
+		throw BinderException("sap_idoc_encode_segment: segment %s is not in the dictionary", segnam);
+	}
+
+	auto bind = make_uniq<EncodeSegmentBindData>();
+	bind->segnam = segnam;
+	for (auto &child : StructType::GetChildTypes(idoc_compat::ExpressionType(*arguments[1]))) {
+		auto field = duckdb_compat::Str(child.first);
+		auto it = by_name.find(Upper(field));
+		if (it == by_name.end()) {
+			throw BinderException("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(field));
+		}
+		bind->rules.push_back(it->second);
+	}
+	return std::move(bind);
+}
+
+[[noreturn]] void TooLong(const std::string &segnam, const EncodeRule &r, const std::string &text) {
+	throw InvalidInputException("sap_idoc_encode_segment: %s-%s: '%s' is %llu characters, the field holds %lld",
+	                            segnam, r.name, text, static_cast<unsigned long long>(Utf8Length(text)),
+	                            static_cast<long long>(r.length));
+}
+
+// A number as SAP's CONDENSEd packed value: digits, '.', every decimal, trailing minus.
+std::string FormatDecimal(const std::string &segnam, const EncodeRule &r, const Value &v) {
+	std::string text;
+	switch (v.type().id()) {
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::FLOAT:
+		text = v.DefaultCastAs(LogicalType::DECIMAL(38, 9)).ToString();
+		break;
+	default:
+		text = StringUtil::Replace(v.ToString(), " ", "");
+	}
+	bool negative = false;
+	if (!text.empty() && text.back() == '-') {
+		negative = true;
+		text.pop_back();
+	}
+	if (!text.empty() && (text.front() == '-' || text.front() == '+')) {
+		negative = text.front() == '-';
+		text.erase(0, 1);
+	}
+	auto dot = text.find('.');
+	std::string whole = dot == std::string::npos ? text : text.substr(0, dot);
+	std::string frac = dot == std::string::npos ? "" : text.substr(dot + 1);
+	if (whole.empty() || whole.find_first_not_of("0123456789") != std::string::npos ||
+	    frac.find_first_not_of("0123456789") != std::string::npos) {
+		throw InvalidInputException("sap_idoc_encode_segment: %s-%s: '%s' is not a number (%s)", segnam, r.name,
+		                            v.ToString(), r.datatype);
+	}
+	int64_t decimals = r.decimals >= 0 ? r.decimals : static_cast<int64_t>(frac.size());
+	// More fractional digits than the field keeps is an error unless they are zeros.
+	while (static_cast<int64_t>(frac.size()) > decimals) {
+		if (frac.back() != '0') {
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: %s has more than %lld decimals", segnam,
+			                            r.name, v.ToString(), static_cast<long long>(decimals));
+		}
+		frac.pop_back();
+	}
+	frac.resize(static_cast<size_t>(decimals), '0');
+	bool zero = whole.find_first_not_of('0') == std::string::npos && frac.find_first_not_of('0') == std::string::npos;
+	auto out = whole + (decimals > 0 ? "." + frac : "");
+	if (negative && !zero) {
+		out += "-";
+	}
+	return out;
+}
+
+std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Value &v) {
+	// NULL, and empty text -- which is how a typed read returns a blank NUMC/CHAR -- is blank.
+	if (v.IsNull() || (v.type().id() == LogicalTypeId::VARCHAR && StringValue::Get(v).empty())) {
+		return "";
+	}
+	auto type = v.type().id();
+	if (r.datatype == "DATS" && type == LogicalTypeId::DATE) {
+		int32_t y, m, d;
+		Date::Convert(v.GetValue<date_t>(), y, m, d);
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%04d%02d%02d", y, m, d);
+		return buf;
+	}
+	if (r.datatype == "TIMS" && type == LogicalTypeId::TIME) {
+		int32_t h, mi, s, us;
+		Time::Convert(v.GetValue<dtime_t>(), h, mi, s, us);
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%02d%02d%02d", h, mi, s);
+		return buf;
+	}
+	if (r.datatype == "NUMC") {
+		auto text = v.ToString();
+		if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos) {
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: '%s' is not a number (NUMC)", segnam, r.name,
+			                            text);
+		}
+		if (static_cast<int64_t>(text.size()) > r.length) {
+			TooLong(segnam, r, text);
+		}
+		return std::string(static_cast<size_t>(r.length) - text.size(), '0') + text;
+	}
+	if (r.datatype == "DEC" || r.datatype == "CURR" || r.datatype == "QUAN") {
+		return FormatDecimal(segnam, r, v);
+	}
+	return v.ToString();
+}
+
+void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &bind = idoc_compat::BindData(state)->Cast<EncodeSegmentBindData>();
+	for (idx_t row = 0; row < args.size(); row++) {
+		std::vector<int64_t> offsets, lengths;
+		std::vector<std::string> values;
+		auto structv = args.data[1].GetValue(row);
+		if (!structv.IsNull()) {
+			auto &children = StructValue::GetChildren(structv);
+			for (idx_t i = 0; i < children.size(); i++) {
+				auto &rule = bind.rules[i];
+				auto text = FormatValue(bind.segnam, rule, children[i]);
+				if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
+					TooLong(bind.segnam, rule, text);
+				}
+				offsets.push_back(rule.offset);
+				lengths.push_back(rule.length);
+				values.push_back(text);
+			}
+		}
+		result.SetValue(row, Value(erpl_idoc::EncodeSdata(offsets, lengths, values)));
+	}
+	if (args.size() == 1) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+} // namespace
+
+void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
+	ScalarFunction fun("sap_idoc_encode_segment", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
+	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun),
+	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
+	RegisterDocScalarFunction(
+	    loader, std::move(fun),
+	    "Build a 1000-character SDATA payload for one segment from typed values: struct fields are matched "
+	    "to the dictionary's fields by name (case-insensitive) and placed at their offsets. DATE -> YYYYMMDD, "
+	    "TIME -> HHMMSS, NUMC zero-padded, DEC/CURR/QUAN left-justified with every decimal of the field "
+	    "(the dictionary's 'decimals') and a trailing minus -- as SAP's own BAPI-ALE outbound writes them. "
+	    "A value longer than its field, more decimals than the field keeps, or an unknown field is an error; "
+	    "a missing or NULL field is blank. segnam and dict must be constants.",
+	    {"SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE "
+	     "'2030-12-15'}, 'fb.dict.parquet')"},
+	    {"segnam", "values", "dict"});
+}
+
+} // namespace duckdb

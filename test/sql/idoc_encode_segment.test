@@ -1,0 +1,89 @@
+# name: test/sql/idoc_encode_segment.test
+# description: sap_idoc_encode_segment builds SDATA from typed values and the dictionary (#38)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- round trip: typed read -> encode -> the SDATA that was read ----------------------
+query I
+SELECT count(*) FILTER (WHERE rtrim(s.sdata) = rtrim(sap_idoc_encode_segment('E1BPSBONEW',
+         {airlineid: r.airlineid, connectid: r.connectid, flightdate: r.flightdate, customerid: r.customerid,
+          class: r.class, counter: r.counter, agencynum: r.agencynum, passname: r.passname,
+          passform: r.passform, passbirth: r.passbirth},
+         'test/fixtures/flight_dict.csv')))
+     || '/' || count(*)
+FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true) r
+JOIN sap_idoc_read('test/fixtures/flight.idoc') s USING (document_key, segnum);
+----
+1/1
+
+# SDATA is always 1000 characters
+query I
+SELECT length(sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, 'test/fixtures/flight_dict.csv'));
+----
+1000
+
+# --- formatting by the dictionary's type -----------------------------------------------
+# field names match case-insensitively; NUMC is zero-padded, from text or integers;
+# DATE is YYYYMMDD; a missing or NULL field is blank
+query T
+SELECT rtrim(sap_idoc_encode_segment('E1BPSBONEW',
+         {AirlineID: 'LH', connectid: 400, flightdate: DATE '2030-12-15', customerid: '42', class: NULL},
+         'test/fixtures/flight_dict.csv'));
+----
+LH 04002030121500000042
+
+# DEC/CURR/QUAN as SAP's generated BAPI-ALE outbound writes them (MOVE, then CONDENSE):
+# left-justified, every decimal of the field's domain, a trailing minus
+query T
+SELECT '[' || substr(sap_idoc_encode_segment('Z1ERPLBOOKX', {fare: 666}, 'test/fixtures/flight_ext_dict.csv'), 26, 17) || ']';
+----
+[666.00           ]
+
+query T
+SELECT '[' || rtrim(substr(sap_idoc_encode_segment('Z1ERPLBOOKX', {fare: -12.5}, 'test/fixtures/flight_ext_dict.csv'), 26, 17)) || ']';
+----
+[12.50-]
+
+query T
+SELECT rtrim(sap_idoc_encode_segment('Z1ERPLBOOKX', {ticketref: 'R-1', fare: 0.99::DECIMAL(4,2), paydate: DATE '2026-12-01'},
+                                     'test/fixtures/flight_ext_dict.csv'));
+----
+R-1                      0.99             20261201
+
+# --- refused rather than truncated -------------------------------------------------
+statement error
+SELECT sap_idoc_encode_segment('Z1ERPLBOOKX', {ticketref: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}, 'test/fixtures/flight_ext_dict.csv');
+----
+Z1ERPLBOOKX-TICKETREF: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' is 26 characters, the field holds 25
+
+statement error
+SELECT sap_idoc_encode_segment('Z1ERPLBOOKX', {fare: 0.999}, 'test/fixtures/flight_ext_dict.csv');
+----
+Z1ERPLBOOKX-FARE: 0.999 has more than 2 decimals
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {connectid: 12345}, 'test/fixtures/flight_dict.csv');
+----
+E1BPSBONEW-CONNECTID: '12345' is 5 characters, the field holds 4
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {connectid: 'ABC'}, 'test/fixtures/flight_dict.csv');
+----
+E1BPSBONEW-CONNECTID: 'ABC' is not a number (NUMC)
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {no_such_field: 'x'}, 'test/fixtures/flight_dict.csv');
+----
+E1BPSBONEW has no field NO_SUCH_FIELD
+
+statement error
+SELECT sap_idoc_encode_segment('E1NOSUCH', {a: 'x'}, 'test/fixtures/flight_dict.csv');
+----
+segment E1NOSUCH is not in the dictionary
+
+# the segment and the dictionary are fixed per call site, so the dictionary is read once
+statement error
+SELECT sap_idoc_encode_segment(s, {airlineid: 'LH'}, 'test/fixtures/flight_dict.csv') FROM (VALUES ('E1BPSBONEW')) t(s);
+----
+segnam and dict must be constant
