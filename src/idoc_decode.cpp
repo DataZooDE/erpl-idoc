@@ -376,13 +376,13 @@ void DataFieldsFun(DataChunk &args, ExpressionState &, Vector &result) {
 
 void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
 	{
-		ScalarFunctionSet set("sap_idoc_control_fields");
+		vector<ScalarFunction> set;
 		auto type = RecordStruct(erpl_idoc::EDI_DC40_FIELDS);
-		set.AddFunction(ScalarFunction({LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
-		set.AddFunction(ScalarFunction({LogicalType::BLOB, LogicalType::VARCHAR}, type,
-		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
+		set.push_back(ScalarFunction("sap_idoc_control_fields", {LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
+		set.push_back(ScalarFunction("sap_idoc_control_fields", {LogicalType::BLOB, LogicalType::VARCHAR}, type,
+		                             DATAZOO_GUARD(ERPL_IDOC_BANNER, ControlFieldsFun)));
 		RegisterDocScalarFunctionSet(
-		    loader, std::move(set),
+		    loader, "sap_idoc_control_fields", std::move(set),
 		    "The 36 EDI_DC40 fields of a control record (a raw_record BLOB, as sap_idoc_read_raw returns it) as a "
 		    "STRUCT of right-trimmed text: tabnam, mandt, docnum, ..., idoctyp, cimtyp, mestyp, ..., arckey, serial.",
 		    {"SELECT sap_idoc_control_fields(raw_record).idoctyp FROM sap_idoc_read_raw('x.idoc') WHERE "
@@ -390,13 +390,13 @@ void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
 		    {"raw_record", "encoding"});
 	}
 	{
-		ScalarFunctionSet set("sap_idoc_data_fields");
+		vector<ScalarFunction> set;
 		auto type = RecordStruct(erpl_idoc::EDI_DD40_FIELDS);
-		set.AddFunction(ScalarFunction({LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
-		set.AddFunction(ScalarFunction({LogicalType::BLOB, LogicalType::VARCHAR}, type,
-		                               DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
+		set.push_back(ScalarFunction("sap_idoc_data_fields", {LogicalType::BLOB}, type, DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
+		set.push_back(ScalarFunction("sap_idoc_data_fields", {LogicalType::BLOB, LogicalType::VARCHAR}, type,
+		                             DATAZOO_GUARD(ERPL_IDOC_BANNER, DataFieldsFun)));
 		RegisterDocScalarFunctionSet(
-		    loader, std::move(set),
+		    loader, "sap_idoc_data_fields", std::move(set),
 		    "The EDI_DD40 fields of a data record (a raw_record BLOB) as a STRUCT: segnam, mandt, docnum, segnum, "
 		    "psgnum, hlevel (right-trimmed) and sdata (its full 1000 characters).",
 		    {"SELECT sap_idoc_data_fields(raw_record).segnam FROM sap_idoc_read_raw('x.idoc') WHERE record_type = 'D'"},
