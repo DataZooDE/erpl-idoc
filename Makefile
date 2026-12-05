@@ -64,7 +64,7 @@ e2e: debug
 .PHONY: e2e_dod
 e2e_dod: debug
 	@for b in nwrfc proto; do for u in trfc bgrfc; do \
-		echo "== DoD backend=$$b unit=$$u =="; ERPL_RFC_BACKEND=$$b UNIT=$$u bash test/e2e/dod_golden_flightbooking.sh || exit 1; \
+		echo "== DoD backend=$$b unit=$$u =="; ERPL_RFC_BACKEND=$$b UNIT=$$u bash test/e2e/m20_golden_flightbooking.sh || exit 1; \
 	done; done
 
 # Mass-produce a corpus of standard IDoc types from the live A4H system (via erpl-adt)

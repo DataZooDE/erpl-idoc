@@ -247,8 +247,14 @@ positions, fields past the end of `SDATA` — before you rely on it:
 SELECT * FROM sap_idoc_dict_validate('mytype.dict.csv');   -- empty result = sound
 ```
 
-`COPY (FORMAT sap_idoc)` additionally rejects records of the wrong width. There is no
-check of an IDoc file's field values, hierarchy or business content.
+Then check the **IDocs** themselves against the segment structure and the dictionary — hierarchy, occurrences,
+mandatory segments, the envelope and every field's value:
+
+```sql
+SELECT * FROM sap_idoc_validate('outbound/*.idoc', 'mytype.structure.parquet', 'mytype.dict.parquet');
+```
+
+`COPY (FORMAT sap_idoc)` additionally rejects records of the wrong width.
 
 ---
 
@@ -264,6 +270,15 @@ check of an IDoc file's field values, hierarchy or business content.
 | `sap_idoc_read_fields(path, dict [, include_unknown, …])` | **every field of every record** in one call — long rows: `document_key, segnum, psgnum, hlevel, segnam, field_pos, field_name, datatype, value` |
 | `sap_idoc_read_raw(path [, …])` | one row per physical record with exact bytes — the byte-exact writer source |
 | `sap_idoc_read_xml(path)` | generic long rows from an IDoc-XML file (self-describing; no dictionary) |
+
+Records that are already **in a table** — built in SQL, pulled from SAP, taken from a queue — decode the same
+way as a file, with the file readers' own rules:
+
+| Function | What you get |
+|---|---|
+| `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table (or file) with the shape of `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
+| `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT` — the columns `sap_idoc_read_segment` returns, typed alike |
+| `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record BLOB's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
 
 Every **flat-file** reader (`sap_idoc_read`, `_read_control`, `_read_segment`, `_read_fields`,
 `_read_raw`) accepts a **single path, a glob, or a `LIST` of paths**, resolved through
@@ -350,6 +365,44 @@ Build the records with the pure encoders when composing from scratch:
 | `sap_idoc_encode_sdata(offsets, lengths, values)` | a 1000-byte `SDATA` payload |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | a 1063-byte `EDI_DD40` record |
 | `sap_idoc_encode_control(values)` | a 524-byte `EDI_DC40` control record |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, `NUMC` zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them (left-justified, every decimal, trailing minus). Too long, too many decimals or an unknown field is an error, never a silent cut |
+| `sap_idoc_number(rel, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the **segment structure** — `rel` needs only `document_key`, `ord` and `segnam` |
+
+```sql
+CREATE TABLE segments AS
+  SELECT booking_id AS document_key, 1 AS ord, 'E1SBO_CRE' AS segnam, '' AS sdata FROM bookings
+  UNION ALL
+  SELECT booking_id, 2, 'E1BPSBONEW',
+         sap_idoc_encode_segment('E1BPSBONEW', {airlineid: airline, connectid: connid, flightdate: fldate,
+                                 customerid: customer, class: class, agencynum: agency, passname: passname},
+                                 'fb.dict.parquet')
+  FROM bookings;
+SELECT * FROM sap_idoc_number('segments', 'fb.structure.parquet');   -- adds segnum, psgnum, hlevel
+```
+
+### Validating
+
+```sql
+SELECT * FROM sap_idoc_validate('outbound', 'fb.structure.parquet', 'fb.dict.parquet');
+-- document_key, segnum, segnam, field_name, rule, severity, message   (empty = sound)
+```
+
+`rel` is an IDoc file or a table of records. Rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
+`mandatory_missing` (per parent instance), `segnum_not_canonical`, `docnum_mismatch`, `mandt_mismatch`,
+`idoctyp_mismatch`, `cimtyp_mismatch`, `no_control_record`, and from the dictionary `numc_invalid`, `dats_invalid`,
+`tims_invalid`, `dec_invalid` (shape and scale) and `data_outside_fields`. Business rules (does the flight exist?)
+are SQL joins of your own.
+
+### SAP, with `erpl_rfc`
+
+| Function | What it does |
+|---|---|
+| `sap_idoc_send_records(rel [, unit, queue, confirm])` | sends each IDoc of a table of records to `IDOC_INBOUND_ASYNCHRONOUS` as **one transactional unit** (`unit := 'trfc' \| 'qrfc' \| 'bgrfc'`); returns `document_key, tid, unit_type, queue, status`. A `tid` column resends: SAP does not process a unit twice until it is confirmed (`sap_rfc_unit_confirm`) |
+| `sap_idoc_send(path [, …])` | the same for an IDoc file |
+| `sap_idoc_sap_filter(mestyp, since, exclusive, docnum_from, docnum_to)` | the one constant filter the readers take |
+| `sap_idoc_sap_control(filter)` | `EDIDC`: one row per IDoc, `upddat`/`updtim` typed — `since` + `exclusive` give an incremental pull from a watermark |
+| `sap_idoc_sap_status(filter)` | `EDIDS`: the status history, `message` with SAP's variables filled in |
+| `sap_idoc_sap_records(filter)` | `EDID4` in the shape of `sap_idoc_read_raw`, so `sap_idoc_decode_fields` and `sap_idoc_validate` read SAP's records like a file (needs `/SAPDS/RFC_READ_TABLE2`) |
 
 ### Converting (flat ⇄ XML)
 
@@ -366,7 +419,9 @@ Build the records with the pure encoders when composing from scratch:
 | `sap_idoc_dict_validate(src)` | list structural problems; empty = sound |
 | `sap_idoc_dict_from_fields(fields, idoctyp, cimtyp, release)` | normalize a raw `IDOCTYPE_READ_COMPLETE` field list to the dictionary schema |
 | `sap_idoc_params(idoctyp [, cimtyp, version])` | macro: the parameter struct for `sap_idoc_dictionary` (needs `erpl_rfc`) |
-| `sap_idoc_dictionary(params)` | table macro: fetch + normalize a basic type's dictionary from a live system (needs `erpl_rfc`) |
+| `sap_idoc_dictionary(params)` | table macro: fetch + normalize a basic or extended type's dictionary from a live system, with `mandatory` (the segment's flag) and `decimals` (the field's domain, so `typed := true` gives `DECIMAL`) (needs `erpl_rfc`) |
+| `sap_idoc_structure(params)` | table macro: the **segment tree** — `segnam, segdef, nr, parseg, hlevel, mandatory, occmin, occmax` — persist it next to the dictionary (needs `erpl_rfc`) |
+| `sap_idoc_structure_validate(src)` | unknown parent, cycle, `occmin > occmax`, level not parent + 1, duplicates; empty = sound |
 | `sap_idoc_version(name)` | smoke function: returns `erpl_idoc <name>`; confirms the extension loaded |
 
 Every function is self-documenting — `SELECT * FROM duckdb_functions() WHERE function_name LIKE 'sap_idoc_%'`
@@ -438,11 +493,15 @@ network calls. When you want a live round trip, you *compose* it with
 - **Get a dictionary** — `sap_idoc_dictionary(sap_idoc_params('ORDERS05'))` (above).
 - **Build a file from an IDoc stored in SAP** — read `EDIDC`/`EDID4` and encode them; see
   *Build an IDoc file from EDIDC/EDID4* below.
-- **Import a generated IDoc** — there is no one-call SQL import. On the A4H trial,
-  `IDOC_INBOUND_WRITE_TO_DB` is not remote-callable, and `IDOC_INBOUND_ASYNCHRONOUS` is but runs
-  asynchronously and needs partner profiles. Our end-to-end tests therefore use a thin ABAP helper class
-  ([`test/e2e/abap/zcl_erpl_idoc_e2e.abap`](test/e2e/abap/zcl_erpl_idoc_e2e.abap)) that calls the inbound FM
-  inside the system; another route is to place the file where a SAP inbound file port reads it.
+- **Send IDocs into SAP, exactly once** — `sap_idoc_send_records('outbound', unit := 'bgrfc', confirm := false)`
+  puts each IDoc into one transactional unit for `IDOC_INBOUND_ASYNCHRONOUS` and returns its TID; keep the TIDs,
+  resend with them after a crash, then `sap_rfc_unit_confirm`. What SAP needs, and what is not automated:
+  - a **partner profile** (WE20) for the sender and message type, with an inbound process code (e.g. `BAPI`) — the
+    control record names the sender: port (`SNDPOR`), partner type `LS` and the logical system (`SNDPRN`);
+  - for `unit := 'bgrfc'` type Q (a queue), a bgRFC inbound destination for the queue prefix (SBGRFCCONF);
+    `IDOC_INBOUND_ASYNCHRONOUS` commits on its own, so bgRFC units are sent with `no_commit_check`.
+  [`test/e2e/setup_a4h_idoc.sh`](test/e2e/setup_a4h_idoc.sh) sets this up on the A4H trial for FLIGHTBOOKING.
+- **See what SAP made of them** — `sap_idoc_sap_control`, `_status` and `_records` (above).
 
 This keeps the file format portable and dependency-free.
 
@@ -498,13 +557,10 @@ both framings, multi-IDoc files and globs, lenient/error handling, `utf-8`/`asci
 decode, and IDoc-XML read/write + flat↔XML conversion.
 
 **Not (yet):**
-- `EDIDS` status records / side output — and a packaged function for `EDIDC`/`EDID4` input (it is a SQL recipe, see
-  *Build an IDoc file from EDIDC/EDID4*);
 - X12/EDIFACT conversion;
-- business-semantic validation (only dictionary and record-width structure is checked);
+- business-semantic validation (`sap_idoc_validate` checks structure, envelope and field values, not business rules);
 - glob/`LIST`, streaming and parallelism for the **XML** functions (one file at a time, in memory; one basic type per XML document);
 - dictionary → `CREATE TABLE` DDL export;
-- a one-call SQL import into SAP (see *Live SAP, cleanly separated* below).
 
 **Good to know:**
 - Fixed record widths are in **bytes** (524 control / 1063 data), so multi-byte UTF-8 characters can overflow a

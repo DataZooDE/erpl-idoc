@@ -27,6 +27,11 @@ NWRFC_LIB="${NWRFC_LIB:-$ERPL_REPO/nwrfcsdk/linux/lib}"
 DUCKDB="${DUCKDB:-$REPO_ROOT/build/debug/duckdb}"
 
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}:$NWRFC_LIB"
+# ERPL_RFC_BACKEND=proto runs erpl_rfc on the pure-Rust erpl-proto shim instead of SAP's SDK;
+# erpl_rfc reads both variables when it loads.
+if [ "${ERPL_RFC_BACKEND:-nwrfc}" = "proto" ]; then
+	export ERPL_RFC_BACKEND_PATH="${ERPL_RFC_BACKEND_PATH:-$ERPL_REPO/build/debug/liberpl_proto_nwrfc.so}"
+fi
 # Silence the benign NW RFC SDK init leak reported by our ASan debug build.
 export ASAN_OPTIONS="${ASAN_OPTIONS:-}:detect_leaks=0:detect_odr_violation=0"
 

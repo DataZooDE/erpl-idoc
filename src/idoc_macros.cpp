@@ -63,6 +63,21 @@ static const IdocScalarMacro IDOC_SCALAR_MACROS[] = {
      "  edid4_where := concat_ws(' AND ', "
      "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
      "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END)) "},
+    // The SQL for a relation argument: a file path goes to its reader by extension (a record
+    // source with an unknown extension, or a glob, is an IDoc file), anything else is a table or
+    // view name. query_table() cannot be used: it parses a path with a dot in a directory name
+    // as catalog.schema.table.
+    {"erpl_idoc_source_sql",
+     "(src, records := false) AS 'SELECT * FROM ' || CASE "
+     "WHEN lower(src) LIKE '%.csv' OR lower(src) LIKE '%.csv.gz' OR lower(src) LIKE '%.tsv' "
+     "  THEN 'read_csv_auto(''' || replace(src, '''', '''''') || ''')' "
+     "WHEN lower(src) LIKE '%.parquet' THEN 'read_parquet(''' || replace(src, '''', '''''') || ''')' "
+     "WHEN lower(src) LIKE '%.json' THEN 'read_json_auto(''' || replace(src, '''', '''''') || ''')' "
+     "WHEN records AND (contains(src, '/') OR contains(src, '*') OR lower(src) LIKE '%.idoc' "
+     "                  OR lower(src) LIKE '%.txt' OR lower(src) LIKE '%.dat') "
+     "  THEN 'sap_idoc_read_raw(''' || replace(src, '''', '''''') || ''')' "
+     "WHEN contains(src, '/') THEN 'read_csv_auto(''' || replace(src, '''', '''''') || ''')' "
+     "ELSE src END"},
     {nullptr, nullptr}};
 
 static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
@@ -118,7 +133,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{nullptr, nullptr}},
      "WITH RECURSIVE s AS (SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
      "                            CAST(occmin AS BIGINT) AS occmin, CAST(occmax AS BIGINT) AS occmax "
-     "                     FROM query_table(src)), "
+     "                     FROM query(erpl_idoc_source_sql(src, false))), "
      "     names AS (SELECT DISTINCT segnam, hlevel FROM s), "
      "     walk(start, cur, depth) AS ( "
      "       SELECT segnam, parseg, 1 FROM s WHERE parseg <> '' "
@@ -142,17 +157,18 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_number",
      {"rel", "structure", nullptr},
      {{nullptr, nullptr}},
-     "WITH s0 AS (SELECT *, row_number() OVER (PARTITION BY document_key ORDER BY ord) AS __segnum "
-     "            FROM query_table(rel)), "
+     "WITH s0 AS (SELECT * EXCLUDE (segnum, psgnum, hlevel), "
+     "                   row_number() OVER (PARTITION BY document_key ORDER BY ord) AS __segnum "
+     "            FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
+     "                  SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)), "
      "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
-     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query_table(structure)), "
+     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(erpl_idoc_source_sql(structure, false))), "
      "     j AS (SELECT s0.*, st.__parseg, st.__hlevel FROM s0 LEFT JOIN st ON st.__seg = s0.segnam), "
      "     par AS (SELECT c.document_key AS __dk, c.__segnum AS __sn, max(p.__segnum) AS __psg "
      "             FROM j c JOIN j p ON p.document_key = c.document_key AND p.segnam = c.__parseg "
      "                              AND p.__segnum < c.__segnum "
      "             WHERE c.__parseg <> '' GROUP BY ALL) "
-     "SELECT COLUMNS(c -> c NOT IN ('__segnum', '__parseg', '__hlevel', '__dk', '__sn', '__psg', "
-     "                              'segnum', 'psgnum', 'hlevel')), "
+     "SELECT j.* EXCLUDE (__segnum, __parseg, __hlevel), "
      "       CAST(j.__segnum AS INTEGER) AS segnum, "
      "       CAST(CASE WHEN j.__hlevel IS NULL "
      "                 THEN error('sap_idoc_number: document ' || j.document_key || ': segment ' || j.segnam || "
@@ -169,7 +185,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_decode_fields",
      {"rel", "dict", nullptr},
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     "SELECT * FROM sap_idoc_decode_records((SELECT * FROM query_table(rel)), dict, encoding := encoding)"},
+     "SELECT * FROM sap_idoc_decode_records((SELECT * FROM query(erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
     // #40: check IDoc records (a file, or a table with the shape of sap_idoc_read_raw)
     // against the segment structure and the dictionary. One row per problem; empty = sound.
     // A mandatory child is checked under every instance of its parent (or once per document
@@ -180,9 +196,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
      "WITH recs AS ( "
      "  SELECT document_key, record_index, record_type, raw_record "
-     "  FROM query(CASE WHEN rel LIKE '%/%' OR rel ILIKE '%.idoc' OR rel ILIKE '%.txt' OR rel ILIKE '%.dat' "
-     "                  THEN 'SELECT * FROM sap_idoc_read_raw(''' || replace(rel, '''', '''''') || ''')' "
-     "                  ELSE 'SELECT * FROM ' || rel END)), "
+     "  FROM query(erpl_idoc_source_sql(rel, true))), "
      "ctl AS ( "
      "  SELECT document_key, f.mandt, f.docnum, f.idoctyp, f.cimtyp "
      "  FROM (SELECT document_key, sap_idoc_control_fields(raw_record, encoding) AS f "
@@ -198,12 +212,12 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "  SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
      "         CAST(mandatory AS BOOLEAN) AS mandatory, CAST(occmin AS BIGINT) AS occmin, "
      "         CAST(occmax AS BIGINT) AS occmax, coalesce(idoctyp, '') AS idoctyp, coalesce(cimtyp, '') AS cimtyp "
-     "  FROM query_table(structure)), "
+     "  FROM query(erpl_idoc_source_sql(structure, false))), "
      "types AS (SELECT DISTINCT idoctyp, cimtyp FROM st), "
      "dict AS ( "
      "  SELECT d.segnam, d.field_name, CAST(d.\"offset\" AS INTEGER) AS off, CAST(d.length AS INTEGER) AS len, "
      "         upper(coalesce(d.datatype, '')) AS datatype, TRY_CAST(d.decimals AS INTEGER) AS decimals "
-     "  FROM (SELECT * FROM query_table(dict) UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d), "
+     "  FROM (SELECT * FROM query(erpl_idoc_source_sql(dict, false)) UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d), "
      "docs AS (SELECT DISTINCT document_key FROM recs), "
      "j AS (SELECT dat.*, st.parseg, st.hlevel AS st_hlevel, st.occmax, st.segnam IS NOT NULL AS known "
      "      FROM dat LEFT JOIN st USING (segnam)), "
@@ -351,6 +365,41 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "       seg.docnum, seg.segnam, seg.segnum, seg.psgnum, seg.hlevel, seg.sdata "
      "FROM seg JOIN c USING (docnum) "
      "ORDER BY document_key, record_index "},
+    // #42: send IDocs into SAP exactly once -- one transactional unit per IDoc through
+    // IDOC_INBOUND_ASYNCHRONOUS (erpl_rfc's sap_rfc_invoke_units, erpl#259). rel is a table of
+    // records (the sap_idoc_read_raw shape) or an IDoc file; a 'tid' column resends a unit.
+    // A bgRFC unit is sent with no_commit_check: IDOC_INBOUND_ASYNCHRONOUS commits on its own.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_send_records",
+     {"rel", nullptr},
+     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {nullptr, nullptr}},
+     "WITH recs AS ( "
+     "  SELECT *, "
+     "         CASE WHEN record_type IN ('C', 'control') THEN sap_idoc_control_fields(raw_record, encoding) END AS __c, "
+     "         CASE WHEN record_type IN ('D', 'data') THEN sap_idoc_data_fields(raw_record, encoding) END AS __d "
+     "  FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, true)) UNION ALL BY NAME SELECT NULL::VARCHAR AS tid WHERE false)), "
+     "cdoc AS (SELECT document_key AS __k, any_value(__c.docnum) AS __docnum FROM recs "
+     "         WHERE __c IS NOT NULL GROUP BY document_key), "
+     "docs AS ( "
+     "  SELECT document_key, any_value(tid) AS tid, "
+     "         list(struct_pack(\"TABNAM\" := __c.tabnam, \"MANDT\" := __c.mandt, \"DOCNUM\" := __c.docnum, \"DOCREL\" := __c.docrel, \"STATUS\" := __c.status, \"DIRECT\" := __c.direct, \"OUTMOD\" := __c.outmod, \"EXPRSS\" := __c.exprss, \"TEST\" := __c.test, \"IDOCTYP\" := __c.idoctyp, \"CIMTYP\" := __c.cimtyp, \"MESTYP\" := __c.mestyp, \"MESCOD\" := __c.mescod, \"MESFCT\" := __c.mesfct, \"STD\" := __c.std, \"STDVRS\" := __c.stdvrs, \"STDMES\" := __c.stdmes, \"SNDPOR\" := __c.sndpor, \"SNDPRT\" := __c.sndprt, \"SNDPFC\" := __c.sndpfc, \"SNDPRN\" := __c.sndprn, \"SNDSAD\" := __c.sndsad, \"SNDLAD\" := __c.sndlad, \"RCVPOR\" := __c.rcvpor, \"RCVPRT\" := __c.rcvprt, \"RCVPFC\" := __c.rcvpfc, \"RCVPRN\" := __c.rcvprn, \"RCVSAD\" := __c.rcvsad, \"RCVLAD\" := __c.rcvlad, \"CREDAT\" := CAST(try_strptime(nullif(nullif(__c.credat, ''), '00000000'), '%Y%m%d') AS DATE), \"CRETIM\" := CAST(try_strptime(nullif(__c.cretim, ''), '%H%M%S') AS TIME), \"REFINT\" := __c.refint, \"REFGRP\" := __c.refgrp, \"REFMES\" := __c.refmes, \"ARCKEY\" := __c.arckey, \"SERIAL\" := __c.serial)) FILTER (WHERE __c IS NOT NULL) AS IDOC_CONTROL_REC_40, "
+     "         list(struct_pack(\"SEGNAM\" := __d.segnam, \"MANDT\" := __d.mandt, \"DOCNUM\" := coalesce(__docnum, __d.docnum), "
+     "                          \"SEGNUM\" := __d.segnum, \"PSGNUM\" := __d.psgnum, \"HLEVEL\" := __d.hlevel, "
+     "                          \"SDATA\" := __d.sdata) ORDER BY record_index) FILTER (WHERE __d IS NOT NULL) AS IDOC_DATA_REC_40 "
+     "  FROM recs LEFT JOIN cdoc ON cdoc.__k = recs.document_key GROUP BY document_key) "
+     "SELECT * FROM sap_rfc_invoke_units( "
+     "  (SELECT CASE WHEN len(IDOC_CONTROL_REC_40) = 1 THEN document_key "
+     "               ELSE error('sap_idoc_send_records: document ' || document_key || ' has ' "
+     "                          || len(IDOC_CONTROL_REC_40) || ' control records, it needs exactly one') END AS document_key, "
+     "          * EXCLUDE (document_key) FROM docs ORDER BY document_key), "
+     "  'IDOC_INBOUND_ASYNCHRONOUS', unit := unit, queue := queue, confirm := confirm, "
+     "  no_commit_check := CASE WHEN lower(unit) = 'bgrfc' THEN true END) "},
+    {DEFAULT_SCHEMA,
+     "sap_idoc_send",
+     {"path", nullptr},
+     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {nullptr, nullptr}},
+     "SELECT * FROM sap_idoc_send_records(path, unit := unit, queue := queue, confirm := confirm, "
+     "encoding := encoding)"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -383,9 +432,13 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Build the one constant filter the SAP-side readers (sap_idoc_sap_control / _status / _records) take: "
 	    "mestyp, since (a TIMESTAMP watermark on EDIDC's upddat + updtim; inclusive unless exclusive := true), "
 	    "docnum_from / docnum_to. Give literals: the readers pass the WHERE clauses it builds to SAP at bind "
-	    "time."};
+	    "time.",
+	    "The SQL that reads a relation argument of the erpl_idoc macros: a file goes to its reader by "
+	    "extension (with records := true an IDoc file goes to sap_idoc_read_raw), anything else is taken "
+	    "as a table or view name. Used internally; exposed so the resolution can be inspected."};
 	const char *scalar_examples[] = {"sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01')",
-	                                 "sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP '2026-12-01 00:00:00')"};
+	                                 "sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP '2026-12-01 00:00:00')",
+	                                 "erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"};
 	for (idx_t i = 0; IDOC_SCALAR_MACROS[i].name != nullptr; i++) {
 		auto info = duckdb_compat::ScalarMacroInfo(DEFAULT_SCHEMA, IDOC_SCALAR_MACROS[i].name,
 		                                           IDOC_SCALAR_MACROS[i].definition);
@@ -434,7 +487,15 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
 	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
 	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "
-	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. Requires erpl_rfc."};
+	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. Requires erpl_rfc.",
+	    "Send IDocs into SAP exactly once: rel is a table of records (the shape of sap_idoc_read_raw) or an "
+	    "IDoc file; each document goes to IDOC_INBOUND_ASYNCHRONOUS as one transactional unit (unit := "
+	    "'trfc' | 'qrfc' | 'bgrfc', queue, confirm). Returns document_key, tid, unit_type, queue, status: keep "
+	    "the TIDs -- a 'tid' column in rel resends with them, and SAP does not process a unit twice until it "
+	    "is confirmed (sap_rfc_unit_confirm). Run sap_idoc_validate first to stop invalid IDocs. Needs a "
+	    "partner profile (WE20) for the sender and message type, and erpl_rfc.",
+	    "Send an IDoc file into SAP exactly once, one transactional unit per IDoc -- sap_idoc_send_records "
+	    "for a path. Requires erpl_rfc."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
@@ -446,7 +507,9 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "'2026-12-01 00:00:00'));",
 	    "SELECT docnum, status, message FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '42', "
 	    "docnum_to := '42'));",
-	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'));"};
+	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'));",
+	    "CREATE TABLE sent AS SELECT * FROM sap_idoc_send_records('outbound', unit := 'bgrfc', confirm := false);",
+	    "SELECT * FROM sap_idoc_send('orders.idoc', unit := 'trfc');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));
