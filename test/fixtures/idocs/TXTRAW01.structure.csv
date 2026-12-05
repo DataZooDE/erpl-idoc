@@ -1,0 +1,3 @@
+idoctyp,cimtyp,release,segnam,segdef,nr,parseg,hlevel,mandatory,occmin,occmax
+TXTRAW01,"",30A,E1TXTRW,E2TXTRW,1,"",2,true,1,3600
+TXTRAW01,"",30A,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,2,"",1,false,1,999999
