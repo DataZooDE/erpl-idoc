@@ -69,8 +69,10 @@ inline void RegisterDocScalarFunction(ExtensionLoader &loader, ScalarFunction fu
 	loader.RegisterFunction(std::move(info));
 }
 
-// Overloads of one scalar: each is named with as many of parameter_names as it takes, and
-// gets a description of its own, so no overload's metadata is dropped for a size mismatch.
+// Overloads of one scalar: each is named with as many of parameter_names as it takes and gets
+// a description of its own that states its parameter_types -- duckdb_functions() matches a
+// description to an overload by those types, and discards untyped ones when there are several
+// (see RegisterDocTableFunctionSet and test/sql/idoc_function_docs.test).
 inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, ScalarFunctionSet set, string description,
                                          vector<string> examples, vector<string> parameter_names = {}) {
 	vector<FunctionDescription> descriptions;
@@ -85,6 +87,7 @@ inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, ScalarFunction
 		d.examples = examples;
 		d.categories = {"sap", "idoc"};
 		d.parameter_names = names;
+		d.parameter_types = fun.arguments;
 		descriptions.push_back(std::move(d));
 	}
 	CreateScalarFunctionInfo info(std::move(set));
