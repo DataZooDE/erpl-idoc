@@ -18,7 +18,7 @@
 #      SAP's reason (#41), and the stored segments decode to what was sent (#39)
 #
 # Matrix: UNIT=trfc|bgrfc (default bgrfc), ERPL_RFC_BACKEND=nwrfc|proto; `make e2e_dod`
-# runs all four. Not part of `make e2e` (m*.sh) until it is green.
+# runs all four; `make e2e` runs the default cell with the other m*.sh.
 # Needs test/e2e/setup_a4h_idoc.sh to have been run once (it changes a4h).
 source "$(dirname "${BASH_SOURCE[0]}")/e2e_common.sh"
 e2e_preflight
