@@ -561,8 +561,12 @@ decode, and IDoc-XML read/write + flat↔XML conversion.
 - dictionary → `CREATE TABLE` DDL export;
 
 **Good to know:**
-- Fixed record widths are in **bytes** (524 control / 1063 data), so multi-byte UTF-8 characters can overflow a
-  record; use `latin-1` or ASCII data for flat files.
+- **What SAP's file port writes** (measured on A4H, #43): one record per line, the control record 524
+  characters, each data record only as long as its segment (`SEGLEN + 63`, not 1063) — `erpl_idoc` pads those
+  short lines. Widths are in **characters**: a port with a single-byte code page (e.g. 1100) gives one byte per
+  character, which reads exactly (`encoding := 'latin1'`); a port in Unicode format writes UTF-8, where every
+  umlaut adds a byte, so fields after one are sliced by byte and come out shifted. Use a single-byte code page
+  for files with non-ASCII text until character slicing for UTF-8 lands (`test/fixtures/w43_utf8.idoc`).
 - `document_key` restarts per file — join on `(filename, document_key)`.
 - `COPY` writes rows in the order given; always `ORDER BY record_index` (or your own ordering column).
 - `sap_idoc_read_segment` column names are lower-case; `sap_idoc_read_fields` and `sap_idoc_read_xml` return
