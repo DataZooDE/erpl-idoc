@@ -125,8 +125,8 @@ SELECT 1, 3, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 3, 1, 2,
 SELECT segnam, rule, message FROM sap_idoc_validate('two_passengers', 'flight.structure.csv', 'flight.dict.csv');
 ```
 
-`sap_idoc_validate` checks one file, or one table, at a time: `document_key` restarts in every
-file, so a glob over several files would mix their IDocs.
+`sap_idoc_validate` also takes a glob or a LIST of files. `document_key` restarts in every file, so
+each finding names its `filename` too.
 
 Finally the file. A file for SAP's inbound file port, as a Unicode SAP reads it, has one record per
 line, each data record as long as its segment, in UTF-8:

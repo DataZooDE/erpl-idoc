@@ -1,0 +1,95 @@
+# name: test/sql/idoc_validate_files.test
+# description: sap_idoc_validate over several files keeps each file's IDocs apart, names the file of
+#              every finding, and takes a glob or a LIST of paths (#58); it scales with the number of
+#              segments (#68)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE good AS
+SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
+       sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                cimtyp: 'ZFLBOOK01X', mestyp: 'FLIGHTBOOKING_CREATEFROMDAT'}) AS raw_record
+UNION ALL SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
+UNION ALL SELECT 1, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+    sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+                            customerid: 42, class: 'Y', agencynum: 55, passname: 'X'}, 'test/fixtures/flight_ext_dict.csv'));
+
+# two copies of one valid file, and a third file with an unknown segment
+statement ok
+COPY (SELECT raw_record FROM good ORDER BY record_index) TO '__TEST_DIR__/v58_a.idoc' (FORMAT sap_idoc);
+
+statement ok
+COPY (SELECT raw_record FROM good ORDER BY record_index) TO '__TEST_DIR__/v58_b.idoc' (FORMAT sap_idoc);
+
+statement ok
+COPY (SELECT raw_record FROM (SELECT * FROM good UNION ALL
+        SELECT 1, 3, 'D', sap_idoc_encode_data_record('ZZUNKNOWN', '001', 0, 3, 0, 1, '')) ORDER BY record_index)
+  TO '__TEST_DIR__/v58_c.idoc' (FORMAT sap_idoc);
+
+statement ok
+CREATE MACRO v(src) AS TABLE
+  SELECT * FROM sap_idoc_validate(src, 'test/fixtures/flight_ext.structure.csv', 'test/fixtures/flight_ext_dict.csv');
+
+# each file alone is valid ...
+query I
+SELECT count(*) FROM v('__TEST_DIR__/v58_a.idoc');
+----
+0
+
+# ... and so are both together: document_key restarts in every file, the files are not mixed
+query I
+SELECT count(*) FROM v('__TEST_DIR__/v58_[ab].idoc');
+----
+0
+
+# a LIST of paths works like a glob, and every finding names its file
+query TIT
+SELECT regexp_extract(filename, '[^/]+$'), document_key, rule FROM v(['__TEST_DIR__/v58_a.idoc', '__TEST_DIR__/v58_c.idoc']);
+----
+v58_c.idoc	1	unknown_segment
+
+# the columns: filename first; NULL for a table of records
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM v('good'));
+----
+filename,document_key,segnum,segnam,field_name,rule,severity,message
+
+statement ok
+CREATE TABLE bad AS SELECT * FROM good UNION ALL
+SELECT 1, 3, 'D', sap_idoc_encode_data_record('ZZUNKNOWN', '001', 0, 3, 0, 1, '');
+
+query TT
+SELECT filename IS NULL, rule FROM v('bad');
+----
+true	unknown_segment
+
+# a table with a filename column (records read with filename := true) keeps its files apart too
+statement ok
+CREATE TABLE two AS SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/v58_[ab].idoc', filename := true);
+
+query I
+SELECT count(*) FROM v('two');
+----
+0
+
+# --- #68: 20,000 IDocs (60,000 records) validate in one go ---------------------------------------
+statement ok
+CREATE TABLE many AS
+SELECT d.i AS document_key, g.record_index, g.record_type, g.raw_record
+FROM range(1, 20001) d(i), good g;
+
+query I
+SELECT count(*) FROM v('many');
+----
+0
+
+# a problem in one of them is still found, once
+statement ok
+INSERT INTO many SELECT 777, 3, 'D', sap_idoc_encode_data_record('ZZUNKNOWN', '001', 0, 3, 0, 1, '');
+
+query IT
+SELECT document_key, rule FROM v('many');
+----
+777	unknown_segment
