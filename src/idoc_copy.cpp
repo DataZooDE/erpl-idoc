@@ -70,6 +70,7 @@ static std::unordered_map<std::string, size_t> LoadSegmentLengths(ClientContext 
 struct IdocWriteGlobalState : public GlobalFunctionData {
 	explicit IdocWriteGlobalState(FileSystem &fs_p) : fs(fs_p) {
 	}
+	idx_t records_seen = 0; // for error messages: which record of the COPY
 	~IdocWriteGlobalState() override {
 		if (tmp_path.empty() || published) {
 			return;
@@ -177,10 +178,27 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 	QueryContext qc(context.client);
 	for (idx_t row = 0; row < input.size(); row++) {
 		auto idx = vdata.sel->get_index(row);
+		const auto record_no = ++state.records_seen;
 		if (!vdata.validity.RowIsValid(idx)) {
-			continue;
+			// Skipping it would leave a hole in an IDoc (#62): typically a LEFT JOIN that found
+			// nothing made the segment, and so the record, NULL.
+			throw InvalidInputException(
+			    "COPY (FORMAT sap_idoc): record %llu is NULL; an IDoc file cannot leave it out. A NULL "
+			    "record usually comes from a NULL segment value (a join that found nothing): filter or fix "
+			    "it before the COPY",
+			    (unsigned long long)record_no);
 		}
 		std::string rec = records[idx].GetString();
+		if (term_len && rec.find_first_of("\r\n") != std::string::npos) {
+			// one record per line: a line break inside a value would split the record (#61)
+			auto segnam = erpl_idoc::IsControlRecord(rec)
+			                  ? std::string("control record")
+			                  : erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec, erpl_idoc::EDI_DD40_FIELDS[0]));
+			throw InvalidInputException(
+			    "COPY (FORMAT sap_idoc): record %llu (%s) contains a line break, which would split it in a "
+			    "file with one record per line; remove line breaks from the values",
+			    (unsigned long long)record_no, segnam);
+		}
 		const bool chars = erpl_idoc::IsCharWidth(rec, erpl_idoc::NominalRecordLen(rec));
 		if (bind.validate) {
 			// bytes, or characters for a record in character widths (#45)

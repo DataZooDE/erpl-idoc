@@ -77,6 +77,21 @@ idx_t Utf8Length(const std::string &s) {
 	return n;
 }
 
+// A control character has no place in SDATA (#61): a line break splits the record in a file
+// with one record per line -- as SAP's file port writes them -- and TAB, NUL and the rest are
+// not text SAP expects.
+void RejectControlChars(const std::string &segnam, const EncodeRule &r, const std::string &text) {
+	for (unsigned char c : text) {
+		if (c < 0x20 || c == 0x7F) {
+			const char *what = c == '\n' ? " (a line break, LF)" : c == '\r' ? " (a line break, CR)"
+			                   : c == '\t' ? " (TAB)" : "";
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: the value contains a control character "
+			                            "0x%02X%s; replace it, e.g. regexp_replace(value, '[\\x00-\\x1F]', ' ', 'g')",
+			                            segnam, r.name, static_cast<unsigned>(c), what);
+		}
+	}
+}
+
 unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
                                            LogicalType &return_type) {
 	if (!arguments[0]->IsFoldable() || !arguments[2]->IsFoldable()) {
@@ -243,6 +258,7 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			for (idx_t i = 0; i < children.size(); i++) {
 				auto &rule = bind.rules[i];
 				auto text = FormatValue(bind.segnam, rule, children[i]);
+				RejectControlChars(bind.segnam, rule, text);
 				if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
 					TooLong(bind.segnam, rule, text);
 				}

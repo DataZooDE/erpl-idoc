@@ -146,7 +146,9 @@ CASE WHEN qty < 0 THEN abs(qty)::VARCHAR || '-' ELSE qty::VARCHAR END
 ### Generate an IDoc from SQL (from scratch)
 
 `COPY (FORMAT sap_idoc)` writes the records you give it — one record per row, in order — and,
-with `validate true` (the default), checks each record's width. It does **not** compute the
+with `validate true` (the default), checks each record's width. A NULL record is an error, never
+skipped, and so is a line break inside a record written with `framing 'lf'` or `'crlf'`. It does
+**not** compute the
 hierarchy: `SEGNUM`, `PSGNUM` and `HLEVEL` are inputs to `sap_idoc_encode_data_record`, and
 row order is the order of the file, so always `ORDER BY`.
 
@@ -367,9 +369,9 @@ Build the records with the pure encoders when composing from scratch:
 | Encoder | Produces |
 |---|---|
 | `sap_idoc_encode_sdata(offsets, lengths, values)` | a 1000-byte `SDATA` payload |
-| `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | a 1063-byte `EDI_DD40` record |
-| `sap_idoc_encode_control(values)` | a 524-byte `EDI_DC40` control record |
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, `NUMC` zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them (left-justified, every decimal, trailing minus). Too long, too many decimals or an unknown field is an error, never a silent cut |
+| `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | a 1063-byte `EDI_DD40` record; a value that does not fit its field is an error |
+| `sap_idoc_encode_control(values)` | a 524-byte `EDI_DC40` control record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, `NUMC` zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them (left-justified, every decimal, trailing minus). Too long, too many decimals, an unknown field or a control character (a line break, TAB) is an error, never a silent cut |
 | `sap_idoc_number(rel, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the **segment structure** — `rel` needs only `document_key`, `ord` and `segnam` |
 
 ```sql
