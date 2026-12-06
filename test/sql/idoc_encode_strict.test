@@ -1,0 +1,129 @@
+# name: test/sql/idoc_encode_strict.test
+# description: the write path never loses or cuts data silently (#59, #60, #61, #62): a value that
+#              does not fit, a field that does not exist, a line break in a value or a NULL record is
+#              an error naming what is wrong
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# --- #60: sap_idoc_encode_data_record -------------------------------------------------
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 1000000, 1, 2, '');
+----
+SEGNUM
+
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 100, '');
+----
+HLEVEL
+
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', -1, 2, 1, 2, '');
+----
+DOCNUM
+
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, -1, 2, '');
+----
+PSGNUM
+
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2, repeat('x', 1001));
+----
+SDATA
+
+statement error
+SELECT sap_idoc_encode_data_record(repeat('E', 31), '001', 0, 2, 1, 2, '');
+----
+SEGNAM
+
+statement error
+SELECT sap_idoc_encode_data_record('E1BPSBONEW', '0011', 0, 2, 1, 2, '');
+----
+MANDT
+
+# the largest values that fit are fine; 1000 characters of SDATA with umlauts fit too
+query I
+SELECT octet_length(sap_idoc_encode_data_record('E1BPSBONEW', '001', 9999999999999999, 999999, 999999, 99, ''));
+----
+1063
+
+query I
+SELECT length(sap_idoc_data_fields(sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+              repeat('ü', 1000))).sdata);
+----
+1000
+
+# --- #59: sap_idoc_encode_control, the positional list ------------------------------
+statement error
+SELECT sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'FLIGHTBOOKING_CREATEFROMDAT01', '',
+  'FLIGHTBOOKING_CREATEFROMDAT', '', '', '', '', '', 'SAPA4H', 'LS', '', 'BLUEWINGS_EU', '', '',
+  'SAPA4H', 'LS', '', 'A4HCLNT001', '', '', '', '', '', '', '', 'BOOKING-1', '']);
+----
+SNDPRN
+
+statement error
+SELECT sap_idoc_encode_control(string_split(repeat(',', 36), ','));   -- 37 empty values
+----
+36
+
+# --- #59: sap_idoc_encode_control, named fields ---------------------------------------
+statement ok
+CREATE TABLE ctl AS SELECT sap_idoc_control_fields(sap_idoc_encode_control({
+  mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01', mestyp: 'FLIGHTBOOKING_CREATEFROMDAT',
+  sndpor: 'SAPA4H', sndprt: 'LS', sndprn: 'A4HCLNT001', rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001',
+  credat: DATE '2026-12-06', cretim: TIME '09:30:15', arckey: 'BOOKING-1'})) AS c;
+
+query TTTTTTTT
+SELECT c.tabnam, c.mandt, c.direct, c.idoctyp, c.sndprn, c.credat, c.cretim, c.arckey FROM ctl;
+----
+EDI_DC40	001	2	FLIGHTBOOKING_CREATEFROMDAT01	A4HCLNT001	20261206	093015	BOOKING-1
+
+# the same record as the positional form
+query I
+SELECT sap_idoc_encode_control({idoctyp: 'X', mestyp: 'Y', arckey: 'K'})
+     = sap_idoc_encode_control(['EDI_DC40', '', '', '', '', '', '', '', '', 'X', '', 'Y', '', '', '', '', '', '', '', '',
+                                '', '', '', '', '', '', '', '', '', '', '', '', '', '', 'K', '']);
+----
+true
+
+statement error
+SELECT sap_idoc_encode_control({idoctyp: 'X', sender: 'A4HCLNT001'});
+----
+SENDER
+
+statement error
+SELECT sap_idoc_encode_control({sndprn: 'BLUEWINGS_EU'});
+----
+SNDPRN
+
+# --- #61: control characters in a value -----------------------------------------------
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {passname: 'Anna' || chr(10) || 'Müller'}, 'test/fixtures/flight_dict.csv');
+----
+PASSNAME
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {passname: 'Anna' || chr(13) || 'Müller'}, 'test/fixtures/flight_dict.csv');
+----
+control character
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {passname: 'Anna' || chr(9) || 'Müller'}, 'test/fixtures/flight_dict.csv');
+----
+control character
+
+# a record that carries a line break cannot go into a line-framed file
+statement error
+COPY (SELECT sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 1, 0, 1, 'Anna' || chr(10) || 'Müller') AS r)
+  TO '__TEST_DIR__/lb.idoc' (FORMAT sap_idoc, framing 'lf');
+----
+line break
+
+# --- #62: a NULL record is not skipped -------------------------------------------------
+statement error
+COPY (SELECT * FROM (VALUES (sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')),
+                            (NULL::BLOB)) t(r))
+  TO '__TEST_DIR__/null.idoc' (FORMAT sap_idoc);
+----
+NULL

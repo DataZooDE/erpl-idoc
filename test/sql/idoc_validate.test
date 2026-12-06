@@ -8,8 +8,8 @@ require erpl_idoc
 statement ok
 CREATE TABLE good AS
 SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
-       sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'FLIGHTBOOKING_CREATEFROMDAT01',
-                                'ZFLBOOK01X', 'FLIGHTBOOKING_CREATEFROMDAT']) AS raw_record
+       sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                cimtyp: 'ZFLBOOK01X', mestyp: 'FLIGHTBOOKING_CREATEFROMDAT'}) AS raw_record
 UNION ALL SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
 UNION ALL SELECT 1, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
     sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
@@ -86,7 +86,7 @@ CREATE MACRO receipt(items, payment) AS TABLE
 statement ok
 CREATE MACRO pos_control() AS TABLE
   SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
-         sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'WPUBON01', '', 'WPUBON']) AS raw_record;
+         sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'WPUBON01', mestyp: 'WPUBON'}) AS raw_record;
 
 statement ok
 CREATE MACRO pos_rules(t) AS TABLE
@@ -159,7 +159,7 @@ E1SBO_CRE	mandt_mismatch
 
 statement ok
 CREATE TABLE r_type AS SELECT * FROM good WHERE record_index <> 0 UNION ALL
-  SELECT 1, 0, 'C', sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'ORDERS05', 'ZOTHER']);
+  SELECT 1, 0, 'C', sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'ORDERS05', cimtyp: 'ZOTHER'});
 
 query TT
 SELECT coalesce(segnam, '-'), rule FROM check_rules('r_type') ORDER BY rule;

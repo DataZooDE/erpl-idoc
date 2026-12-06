@@ -227,14 +227,15 @@ COPY (<one BLOB/VARCHAR column of records, in file order>)
 With `framing 'lf'` and a `dict`, each data record is written only as long as its segment: what
 SAP's file port writes, and the only shape that holds multi-byte UTF-8 text. `validate` (on by
 default) checks each record's **width**, nothing more. Check IDocs with `sap_idoc_validate` before
-writing them.
+writing them. A NULL record is always an error, never skipped, and so is a line break inside a
+record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
 | Function | Produces |
 |---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, text placed by character. A value too long, with too many decimals, or for an unknown field is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field takes a DOUBLE's full text (`0.30000000000000004`) |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field takes a DOUBLE's full text (`0.30000000000000004`) |
 | `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam` |
-| `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record |
-| `sap_idoc_encode_control(values)` | an `EDI_DC40` record from its 36 fields, in order |
+| `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
+| `sap_idoc_encode_control(values)` | an `EDI_DC40` record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME, the rest stay blank) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
 | `sap_idoc_encode_sdata(offsets, lengths, values)` | `SDATA` from raw slices |
 
 [Guide 3](docs/guides/03-building-idocs.md) goes from business rows to a validated file, step by
