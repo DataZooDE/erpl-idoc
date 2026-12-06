@@ -252,3 +252,32 @@ WHERE rule NOT IN ('numc_invalid', 'dats_invalid', 'tims_invalid', 'dec_invalid'
 0
 
 endloop
+
+# --- #64: envelope problems the rules used to miss ----------------------------------------------
+# two control records for one IDoc (a join fan-out) become an extra, empty IDoc in the file
+statement ok
+CREATE TABLE r_dupctl AS SELECT * FROM good UNION ALL SELECT * FROM good WHERE record_type = 'C';
+
+query TT
+SELECT rule, severity FROM check_rules('r_dupctl') WHERE rule = 'duplicate_control_record';
+----
+duplicate_control_record	error
+
+# a control record without data records is reported, as a warning
+statement ok
+CREATE TABLE r_empty AS SELECT * FROM good WHERE record_type = 'C';
+
+query TT
+SELECT rule, severity FROM check_rules('r_empty');
+----
+no_data_records	warning
+
+# a NUMC value only partly digits (a truncated line): blanks inside the field are not digits
+statement ok
+CREATE TABLE r_numc_part AS SELECT * FROM with_sbonew('LH 04  2030121500000042Y        00000055X');
+
+query TT
+SELECT rule, field_name FROM sap_idoc_validate('r_numc_part', 'test/fixtures/flight_ext.structure.csv',
+  'test/fixtures/flight_ext_dict.csv');
+----
+numc_invalid	CONNECTID
