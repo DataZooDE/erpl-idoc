@@ -386,7 +386,48 @@ bool RecordStreamer::Emit(std::string rec, IdocRecord &out) {
 	return true;
 }
 
+// A data record in a fixed-width file: a segment name (letters, digits, '_', '/', then blanks) and
+// numeric SEGNUM / HLEVEL. Anything else means the file is misaligned: a byte missing or extra
+// before this record, so every later record would be read shifted (#66).
+static bool PlausibleDataRecord(const std::string &rec) {
+	size_t i = 0;
+	while (i < 30 && (std::isalnum(static_cast<unsigned char>(rec[i])) || rec[i] == '_' || rec[i] == '/')) {
+		i++;
+	}
+	if (i == 0) {
+		return false;
+	}
+	for (; i < 30; i++) {
+		if (rec[i] != ' ') {
+			return false;
+		}
+	}
+	auto numeric = [&](size_t from, size_t n) {
+		for (size_t k = from; k < from + n; k++) {
+			if (!std::isdigit(static_cast<unsigned char>(rec[k])) && rec[k] != ' ') {
+				return false;
+			}
+		}
+		return true;
+	};
+	return numeric(49, 6) && numeric(55, 6) && numeric(61, 2); // SEGNUM, PSGNUM, HLEVEL
+}
+
+static std::string NotAligned(int64_t record, size_t offset) {
+	return "the file ends inside record #" + std::to_string(record) + " (byte " + std::to_string(offset) +
+	       "): it is truncated, or a byte is missing or extra before it (a byte order mark, CR line ends, blanks "
+	       "trimmed by an editor), or it has another framing";
+}
+
 bool RecordStreamer::Next(IdocRecord &out) {
+	if (!bom_checked_) {
+		bom_checked_ = true;
+		Fill(3);
+		if (buf_.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+			buf_.erase(0, 3);
+			offset_ += 3;
+		}
+	}
 	if (!framing_known_) {
 		Fill(CONTROL_RECORD_LEN + 2);
 		if (buf_.empty()) {
@@ -405,7 +446,7 @@ bool RecordStreamer::Next(IdocRecord &out) {
 				buf_.clear();
 				return false;
 			}
-			throw std::runtime_error("IDoc image is not aligned to fixed-width records (truncated or wrong framing)");
+			throw std::runtime_error(NotAligned(record_index_, offset_));
 		}
 		size_t block = (buf_.compare(0, 6, "EDI_DC") == 0) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
 		if (!Fill(block)) {
@@ -413,14 +454,27 @@ bool RecordStreamer::Next(IdocRecord &out) {
 				buf_.clear();
 				return false; // drop the trailing partial record
 			}
-			throw std::runtime_error("IDoc image is not aligned to fixed-width records (truncated or wrong framing)");
+			throw std::runtime_error(NotAligned(record_index_, offset_));
+		}
+		if (block == DATA_RECORD_LEN && !PlausibleDataRecord(buf_)) {
+			if (lenient_) {
+				buf_.clear();
+				eof_ = true;
+				return false; // stop at the damage: everything after it would be read shifted
+			}
+			throw std::runtime_error("record #" + std::to_string(record_index_) + " (byte " + std::to_string(offset_) +
+			                         ") is neither a control record (EDI_DC40) nor a data record: the file is "
+			                         "misaligned, a byte is missing or extra before it");
 		}
 		std::string rec = buf_.substr(0, block);
 		buf_.erase(0, block);
+		offset_ += block;
 		return Emit(std::move(rec), out);
 	}
 
-	// TERMINATED_LF / TERMINATED_CRLF: read until the next '\n', bounded by one record.
+	// TERMINATED_LF / TERMINATED_CRLF: read until the next '\n', bounded by one record. Blank lines
+	// are skipped (#66).
+	for (;;) {
 	size_t nl;
 	while ((nl = buf_.find('\n')) == std::string::npos) {
 		if (buf_.size() > DATA_RECORD_LEN + 2) {
@@ -446,6 +500,9 @@ bool RecordStreamer::Next(IdocRecord &out) {
 		if (framing_ == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 			line.pop_back();
 		}
+		if (line.empty()) {
+			return false;
+		}
 		PadShortDataRecord(line);
 		if (!lenient_) {
 			size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
@@ -458,18 +515,24 @@ bool RecordStreamer::Next(IdocRecord &out) {
 	}
 	std::string line = buf_.substr(0, nl);
 	buf_.erase(0, nl + 1);
+	offset_ += nl + 1;
 	if (framing_ == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 		line.pop_back();
+	}
+	if (line.empty()) {
+		continue;
 	}
 	PadShortDataRecord(line);
 	if (!lenient_) {
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
 		if (!HasRecordWidth(line, expected)) {
-			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(record_index_) + ": got " +
-			                         std::to_string(line.size()) + " bytes, expected " + std::to_string(expected));
+			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(record_index_) + " (byte " +
+			                         std::to_string(offset_ - nl - 1) + "): got " + std::to_string(line.size()) +
+			                         " bytes, expected " + std::to_string(expected));
 		}
 	}
 	return Emit(std::move(line), out);
+	}
 }
 
 namespace {
