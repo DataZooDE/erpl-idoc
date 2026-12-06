@@ -63,26 +63,63 @@ SQL
 )
 e2e_assert_eq "structure (ACC_BILLING02) == IDOCSYN" "$N_SAP" "$N_OURS"
 
-# --- mandatory comes from the segment definition, not hard-coded false -------------
-# From IDOCTYPE_READ_COMPLETE's MUSTFL. (IDOCSYN/EDISYN carry MUSTFL blank for these
-# BAPI-generated segments; the API is what WE60 documents and what this follows.)
+# --- a segment that heads a group repeats as its group does --------------------------
+# IDOCTYPE_READ_COMPLETE's OCCMIN/OCCMAX/MUSTFL describe a segment within its group: for the
+# head of a group (PARFLG = 'X') that is always once, and how often the GROUP may repeat -- and
+# whether it is mandatory -- is GRP_OCCMIN/GRP_OCCMAX/GRP_MUSTFL. IDOCSYN stores the group's
+# values in its own OCCMIN/OCCMAX/MUSTFL, so it is the oracle as it stands. A POS receipt
+# (E1WPB01) carries up to 500 line items (E1WPB02), one WPUBON01 IDoc any number of receipts.
+G_OURS=$(q <<'SQL'
+.mode csv
+.header off
+SELECT segnam || '|' || occmin || '|' || occmax || '|' || mandatory
+FROM sap_idoc_structure(sap_idoc_params('WPUBON01')) WHERE segnam <> 'E1IDOCENHANCEMENT' ORDER BY nr;
+SQL
+)
+G_SAP=$(q <<'SQL'
+.mode csv
+.header off
+SELECT SEGTYP || '|' || CAST(OCCMIN AS BIGINT) || '|' || CAST(OCCMAX AS BIGINT) || '|' || (MUSTFL = 'X')
+FROM sap_read_table('IDOCSYN', FILTER='IDOCTYP = ''WPUBON01''') ORDER BY CAST(NR AS INTEGER);
+SQL
+)
+e2e_assert_eq "WPUBON01: a receipt carries up to 500 items" "E1WPB02|1|500|true" "$(echo "$G_OURS" | grep '^E1WPB02|')"
+e2e_assert_eq "WPUBON01: an IDoc carries any number of receipts" "E1WPB01|1|9999999999|false" \
+	"$(echo "$G_OURS" | grep '^E1WPB01|')"
+e2e_assert_eq "structure (WPUBON01) == IDOCSYN" "$G_SAP" "$G_OURS"
+
+# --- mandatory: as SAP's own syntax tables say, groups by their group flag ---------------
+# A group's head is mandatory when its group is (GRP_MUSTFL); EDISYN is the oracle. For the
+# FLIGHTBOOKING segments every flag is blank there.
 MAND=$(q <<'SQL'
 .mode csv
 .header off
 SELECT string_agg(segnam || '=' || mandatory, ' ' ORDER BY nr)
-FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));
+FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'))
+WHERE segnam <> 'E1IDOCENHANCEMENT';
 SQL
 )
-e2e_assert_eq "mandatory segments" "E1SBO_CRE=true E1BPSBONEW=true Z1ERPLBOOKX=false E1BPPAREX=false E1IDOCENHANCEMENT=false" "$MAND"
+MAND_SAP=$(q <<'SQL'
+.mode csv
+.header off
+SELECT string_agg(SEGTYP || '=' || (MUSTFL = 'X'), ' ' ORDER BY POSNO)
+FROM sap_read_table('EDISYN', FILTER='IDOCTYP = ''FLIGHTBOOKING_CREATEFROMDAT01'' AND CIMTYP = ''ZFLBOOK01X''');
+SQL
+)
+e2e_assert_eq "mandatory segments (ZFLBOOK01X) == EDISYN" "$MAND_SAP" "$MAND"
+# The dictionary carries the same flag per field. WPUBON01 has both kinds: a mandatory group
+# (E1WPB02), a mandatory child (E1WPB03), an optional group (E1WPB01) and an optional child (E1WPB04).
 FMAND=$(q <<'SQL'
 .mode csv
 .header off
-SELECT count(*) FILTER (WHERE mandatory) || ':' || count(*) FILTER (WHERE NOT mandatory)
-FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'))
-WHERE segnam IN ('E1BPSBONEW', 'Z1ERPLBOOKX');
+SELECT string_agg(segnam || '=' || m, ' ' ORDER BY segnam) FROM (
+  SELECT segnam, bool_and(mandatory) AS m
+  FROM sap_idoc_dictionary(sap_idoc_params('WPUBON01'))
+  WHERE segnam IN ('E1WPB01', 'E1WPB02', 'E1WPB03', 'E1WPB04') GROUP BY segnam);
 SQL
 )
-e2e_assert_eq "dictionary: fields of E1BPSBONEW mandatory, of Z1ERPLBOOKX not" "10:3" "$FMAND"
+e2e_assert_eq "dictionary: mandatory per segment (WPUBON01) as IDOCSYN" \
+	"E1WPB01=false E1WPB02=true E1WPB03=true E1WPB04=false" "$FMAND"
 
 # --- decimals: from the field's domain ---------------------------------------------
 DEC=$(q <<'SQL'
