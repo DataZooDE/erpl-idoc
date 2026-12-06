@@ -1,0 +1,7 @@
+agency_ref;agency;flight;flight_date;travel_class;passenger;title;customer_no;birth_date
+AG-1001;SUNTRAVEL;LH400;15.12.2030;Economy;Anna Müller;Frau;42;12.03.1985
+AG-1002;SUNTRAVEL;LH400;15.12.2030;Business;Jörg Weiß;Herr;42;01.07.1979
+AG-1003;SUNTRAVEL;LH400;15.12.2030;First;Zoë Lefèvre;Frau;42;
+AG-1004;SUNTRAVEL;LH400;31.02.2030;Economy;Max Mustermann;Herr;42;05.05.1990
+AG-1005;SUNTRAVEL;LH400;15.12.2030;Premium;Erika Gabler;Frau;42;20.11.1966
+AG-1006;SUNTRAVEL;XX999;15.12.2030;Economy;Hans Huber;Herr;42;

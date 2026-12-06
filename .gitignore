@@ -36,3 +36,6 @@ test/python/__pycache__/
 # Generated IDoc corpus (perf/compat fixtures; regenerate via scripts/gen_idoc_corpus.sh)
 corpus/
 .crew/
+
+# outputs of the self-checking examples (scripts/run_examples.sh)
+examples/**/out_*
