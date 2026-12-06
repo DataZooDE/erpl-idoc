@@ -54,7 +54,7 @@ static std::map<std::string, vector<FieldRule>> LoadDictRules(ClientContext &con
 	auto res = con.Query("SELECT segnam, field_name, \"offset\", length FROM " + DictSource(dict) +
 	                     " ORDER BY segnam, field_pos");
 	if (res->HasError()) {
-		throw BinderException("failed to read dictionary: " + res->GetError());
+		throw BinderException("failed to read dictionary: " + DictErrorLine(res->GetError()));
 	}
 	auto res_rows = duckdb_compat::FetchRows(*res);
 	std::map<std::string, vector<FieldRule>> rules;

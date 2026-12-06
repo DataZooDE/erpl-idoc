@@ -247,7 +247,7 @@ field 'AMT' (CURR) has invalid value '1,234.50'
 statement error
 SELECT dat FROM sap_idoc_read_segment('__TEST_DIR__/edge_bad_1.idoc', 'ZEDGE', 'edge_dict', typed := true);
 ----
-segment ZEDGE #000001
+segment ZEDGE #1 of document 1
 
 # strict := false turns every one of them into NULL (glob over all six files)
 query I

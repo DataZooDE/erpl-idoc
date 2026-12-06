@@ -43,7 +43,7 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
                                                 vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
 	auto bind = make_uniq<ReadSegmentBindData>();
 	bind->files = IdocResolvePaths(context, input.inputs[0]);
-	bind->segnam = input.inputs[1].GetValue<string>();
+	bind->segnam = StringUtil::Upper(input.inputs[1].GetValue<string>()); // case-insensitive (#67)
 	auto dict = input.inputs[2].GetValue<string>();
 	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_read_segment");
 
@@ -85,10 +85,10 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
 		}
 	}
 	auto query = "SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " + DictSource(dict) +
-	             " WHERE segnam = '" + DictSqlEscape(bind->segnam) + "' ORDER BY field_pos";
+	             " WHERE upper(segnam) = '" + DictSqlEscape(bind->segnam) + "' ORDER BY field_pos";
 	auto result = con.Query(query);
 	if (result->HasError()) {
-		throw BinderException("sap_idoc_read_segment: failed to read dictionary: " + result->GetError());
+		throw BinderException("sap_idoc_read_segment: failed to read dictionary: " + DictErrorLine(result->GetError()));
 	}
 	auto result_rows = duckdb_compat::FetchRows(*result);
 	if (result_rows.size() == 0) {
@@ -140,6 +140,12 @@ static unique_ptr<LocalTableFunctionState> TypedInitLocal(ExecutionContext &, Ta
 	return MakeIdocLocal();
 }
 
+// SEGNUM as a plain number for messages: '000002' or '     2' -> '2' (#67)
+static std::string SegnumText(const std::string &raw) {
+	auto i = raw.find_first_not_of(" 0");
+	return i == std::string::npos ? std::string("0") : RTrim(raw.substr(i));
+}
+
 static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<ReadSegmentBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
@@ -170,7 +176,7 @@ static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, 
 					    "sap_idoc_read_segment: field '%s' (%s) has invalid value '%s' (expected %s) in segment %s #%s "
 					    "of document %d in '%s'; pass strict := false to read it as NULL",
 					    f.name, f.datatype, RTrim(text), ExpectedShape(f), bind.segnam,
-					    RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])), static_cast<int64_t>(rec.document_key),
+					    SegnumText(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])), static_cast<int64_t>(rec.document_key),
 					    l.current_file);
 				}
 				value = Value(f.type);
@@ -232,7 +238,7 @@ static unique_ptr<FunctionData> ReadFieldsBind(ClientContext &context, TableFunc
 	Connection con(*context.db);
 	auto result = con.Query(query);
 	if (result->HasError()) {
-		throw BinderException("sap_idoc_read_fields: failed to read dictionary: " + result->GetError());
+		throw BinderException("sap_idoc_read_fields: failed to read dictionary: " + DictErrorLine(result->GetError()));
 	}
 	auto result_rows = duckdb_compat::FetchRows(*result);
 	for (idx_t i = 0; i < result_rows.size(); i++) {

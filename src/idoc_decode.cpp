@@ -45,18 +45,18 @@ std::map<std::string, vector<TypedFieldRule>> LoadRules(ClientContext &context, 
 	std::string decimals_expr = "NULL";
 	auto probe = con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0");
 	if (probe->HasError()) {
-		throw BinderException("%s: failed to read dictionary: %s", fname, probe->GetError());
+		throw BinderException("%s: failed to read dictionary: %s", fname, DictErrorLine(probe->GetError()));
 	}
 	for (auto &col : duckdb_compat::ResultNames(*probe)) {
 		if (UpperAscii(col) == "DECIMALS") {
 			decimals_expr = "TRY_CAST(\"" + StringUtil::Replace(col, "\"", "\"\"") + "\" AS BIGINT)";
 		}
 	}
-	auto where = segnam.empty() ? std::string() : " WHERE segnam = '" + DictSqlEscape(segnam) + "'";
+	auto where = segnam.empty() ? std::string() : " WHERE upper(segnam) = '" + DictSqlEscape(segnam) + "'";
 	auto result = con.Query("SELECT segnam, field_pos, field_name, \"offset\", length, datatype, " + decimals_expr +
 	                        " FROM " + DictSource(dict) + where + " ORDER BY segnam, field_pos");
 	if (result->HasError()) {
-		throw BinderException("%s: failed to read dictionary: %s", fname, result->GetError());
+		throw BinderException("%s: failed to read dictionary: %s", fname, DictErrorLine(result->GetError()));
 	}
 	std::map<std::string, vector<TypedFieldRule>> rules;
 	for (auto &row : duckdb_compat::FetchRows(*result)) {
@@ -75,7 +75,7 @@ std::map<std::string, vector<TypedFieldRule>> LoadRules(ClientContext &context, 
 		if (typed) {
 			ApplyTypedMapping(rule);
 		}
-		rules[row[0].ToString()].push_back(std::move(rule));
+		rules[segnam.empty() ? row[0].ToString() : segnam].push_back(std::move(rule));
 	}
 	return rules;
 }
@@ -118,7 +118,7 @@ unique_ptr<FunctionData> DecodeBind(ClientContext &context, vector<unique_ptr<Ex
                                     LogicalType &return_type) {
 	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_decode");
 	auto bind = make_uniq<DecodeBindData>();
-	bind->segnam = ConstantArgument(context, *arguments[0], "segnam").ToString();
+	bind->segnam = StringUtil::Upper(ConstantArgument(context, *arguments[0], "segnam").ToString()); // #67
 	auto dict = ConstantArgument(context, *arguments[2], "dict").ToString();
 	if (arguments.size() > 3) {
 		bind->typed = ConstantArgument(context, *arguments[3], "typed").GetValue<bool>();
@@ -350,6 +350,11 @@ void RecordFieldsFun(DataChunk &args, Vector &result, const std::array<erpl_idoc
 			}
 		}
 		auto rec = StringValue::Get(raw_v);
+		// the other record type is NULL, not an error, so the function runs over a mixed table (#67)
+		if (erpl_idoc::IsControlRecord(rec) == keep_last_untrimmed) {
+			result.SetValue(row, Value(result.GetType()));
+			continue;
+		}
 		child_list_t<Value> values;
 		for (idx_t i = 0; i < N; i++) {
 			auto text = erpl_idoc::DecodeText(GetFieldRaw(rec, fields[i]), encoding);
