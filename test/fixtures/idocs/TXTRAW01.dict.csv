@@ -1,4 +1,4 @@
-idoctyp,cimtyp,release,segnam,segdef,field_pos,field_name,offset,length,datatype,data_element,description,mandatory
-TXTRAW01,,,E1TXTRW,E2TXTRW,000001,TLINE,000000,000072,CHAR,,,false
-TXTRAW01,,,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,000001,IDENTIFIER,000000,000030,CHAR,,,false
-TXTRAW01,,,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,000002,DATA,000030,000970,CHAR,,,false
+idoctyp,cimtyp,release,segnam,segdef,field_pos,field_name,offset,length,datatype,data_element,description,mandatory,decimals
+TXTRAW01,"",30A,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,1,IDENTIFIER,0,30,CHAR,EDI_IDENTIFIER,Data Containers for Enhancement of IDoc Types,false,
+TXTRAW01,"",30A,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,2,DATA,30,970,CHAR,EDI_ENHANCEMENT,Data Container for IDoc Enhancement,false,
+TXTRAW01,"",30A,E1TXTRW,E2TXTRW,1,TLINE,0,72,CHAR,EDI_TLINE,Text line for SAPmail using IDoc Interface,true,
