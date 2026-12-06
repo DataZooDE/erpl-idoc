@@ -1,4 +1,4 @@
 idoctyp,cimtyp,release,segnam,segdef,nr,parseg,hlevel,mandatory,occmin,occmax
-ALEREQ01,"",30A,E1ALER1,E2ALER1001,1,"",2,true,1,1
+ALEREQ01,"",30A,E1ALER1,E2ALER1001,1,"",2,true,1,9999
 ALEREQ01,"",30A,E1ALEQ1,E2ALEQ1,2,E1ALER1,3,true,1,9999
 ALEREQ01,"",30A,E1IDOCENHANCEMENT,E2IDOCENHANCEMENT000,3,"",1,false,1,999999

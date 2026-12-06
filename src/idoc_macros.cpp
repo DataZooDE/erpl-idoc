@@ -91,7 +91,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{nullptr, nullptr}},
      "WITH raw AS (SELECT PE_HEADER, PT_FIELDS, PT_SEGMENTS "
      "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params)), "
-     "     segs AS (SELECT s.SEGMENTTYP AS seg, s.SEGMENTDEF AS segdef, s.MUSTFL = 'X' AS mustfl "
+     "     segs AS (SELECT s.SEGMENTTYP AS seg, s.SEGMENTDEF AS segdef, "
+     // the same rule as sap_idoc_structure: a group's head is mandatory when its group is
+     "                     CASE WHEN s.PARFLG = 'X' THEN s.GRP_MUSTFL ELSE s.MUSTFL END = 'X' AS mustfl "
      "              FROM raw, UNNEST(PT_SEGMENTS) AS t(s)), "
      // #36: the segment structures store every field as CHAR, so the decimals of a
      // DEC/CURR/QUAN field live on its domain (DD01L). One constant read of all
@@ -122,8 +124,12 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "SELECT params['PI_IDOCTYP'] AS idoctyp, params['PI_CIMTYP'] AS cimtyp, "
      "       (SELECT PE_HEADER.RELEASED FROM raw) AS release, "
      "       s.SEGMENTTYP AS segnam, s.SEGMENTDEF AS segdef, CAST(s.NR AS INTEGER) AS nr, "
-     "       s.PARSEG AS parseg, CAST(s.HLEVEL AS INTEGER) AS hlevel, s.MUSTFL = 'X' AS mandatory, "
-     "       CAST(s.OCCMIN AS BIGINT) AS occmin, CAST(s.OCCMAX AS BIGINT) AS occmax "
+     "       s.PARSEG AS parseg, CAST(s.HLEVEL AS INTEGER) AS hlevel, "
+     // A segment that heads a group (PARFLG) is once per group; how often the group repeats and
+     // whether it is mandatory are GRP_*, which is what IDOCSYN and the IDoc syntax check use.
+     "       CASE WHEN s.PARFLG = 'X' THEN s.GRP_MUSTFL ELSE s.MUSTFL END = 'X' AS mandatory, "
+     "       CAST(CASE WHEN s.PARFLG = 'X' THEN s.GRP_OCCMIN ELSE s.OCCMIN END AS BIGINT) AS occmin, "
+     "       CAST(CASE WHEN s.PARFLG = 'X' THEN s.GRP_OCCMAX ELSE s.OCCMAX END AS BIGINT) AS occmax "
      "FROM raw, UNNEST(PT_SEGMENTS) AS t(s) ORDER BY nr"},
     // #36: structural problems of a segment structure relation (file or table), one row
     // each; empty = sound. Offline, no RFC.

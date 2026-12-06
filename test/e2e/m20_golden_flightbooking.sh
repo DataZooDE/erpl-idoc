@@ -8,8 +8,8 @@
 #      (FLIGHTBOOKING_CREATEFROMDAT01 + ZFLBOOK01X) for offline use          (#36)
 #   2. turn a plain table of bookings into IDoc records: typed values into
 #      segments (#38), SEGNUM/PSGNUM/HLEVEL from the structure (#37)
-#   3. validate before sending: the booking without flight data lacks the
-#      mandatory E1BPSBONEW segment and must be stopped                      (#40)
+#   3. validate before sending: the partner put two passengers into one booking
+#      IDoc, and the type allows one E1BPSBONEW -- it must be stopped         (#40)
 #   4. send the valid ones, one transactional unit per IDoc, keeping the TIDs
 #      in a DuckDB table, but do not confirm yet — then "crash" and resend with
 #      the same TIDs: SAP must not book twice; then confirm         (#42, erpl#259)
@@ -61,14 +61,15 @@ e2e_assert_eq "structure: extension segment sits under E1BPSBONEW at level 3" "3
 
 # --- 2. business table -> IDoc records ---------------------------------------
 # 1-3 book the setup's flight LH 0400 on 2030-12-15; 4 asks for a flight that does
-# not exist (SAP: status 51); 5 has no flight data (validation must stop it).
+# not exist (SAP: status 51); 5 carries a second passenger in the same IDoc, which the
+# IDoc type does not allow (validation must stop it).
 OUT=$(sql <<SQL
 CREATE TABLE bookings AS SELECT * FROM (VALUES
   (1, 'LH', '0400', DATE '2030-12-15', '00000042', '00000055', 'Y', '$RUN-1', 666.00, DATE '2026-12-01'),
   (2, 'LH', '0400', DATE '2030-12-15', '00000042', '00000055', 'C', '$RUN-2', 1234.50, DATE '2026-12-02'),
   (3, 'LH', '0400', DATE '2030-12-15', '00000042', '00000061', 'Y', '$RUN-3', 0.99, DATE '2026-12-03'),
   (4, 'LH', '0400', DATE '2030-12-16', '00000042', '00000055', 'Y', '$RUN-4', 666.00, DATE '2026-12-04'),
-  (5, NULL, NULL, NULL, NULL, NULL, NULL, '$RUN-5', NULL, NULL)
+  (5, 'LH', '0400', DATE '2030-12-15', '00000042', '00000055', 'Y', '$RUN-5', 666.00, DATE '2026-12-05')
 ) t(booking_id, airline, connid, fldate, customer, agency, class, passname, fare, paydate);
 
 -- one row per segment, in document order; numbering comes from the structure
@@ -86,7 +87,13 @@ CREATE TABLE segments AS
   SELECT booking_id, 3, 'Z1ERPLBOOKX',
          sap_idoc_encode_segment('Z1ERPLBOOKX', {ticketref: passname, fare: fare, paydate: paydate},
                                  '$WORK/fb.dict.parquet')
-  FROM bookings WHERE fldate IS NOT NULL;
+  FROM bookings WHERE fldate IS NOT NULL
+  UNION ALL
+  SELECT booking_id, 4, 'E1BPSBONEW',
+         sap_idoc_encode_segment('E1BPSBONEW', {airlineid: airline, connectid: connid, flightdate: fldate,
+                                 customerid: customer, class: class, agencynum: agency, passname: passname || 'B'},
+                                 '$WORK/fb.dict.parquet')
+  FROM bookings WHERE booking_id = 5;
 CREATE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', '$WORK/fb.structure.parquet');
 
 -- records in the shape sap_idoc_read_raw returns: control + data, per document
@@ -105,7 +112,7 @@ CREATE TABLE outbound AS
 SELECT count(*) FROM numbered WHERE segnam = 'Z1ERPLBOOKX' AND hlevel = 3;
 SQL
 )
-e2e_assert_eq "numbering: extension segment numbered at level 3 for the 4 bookings with a flight" "4" "$(echo "$OUT" | first)"
+e2e_assert_eq "numbering: extension segment numbered at level 3 for the 5 bookings" "5" "$(echo "$OUT" | first)"
 
 # --- 3. validate before sending ------------------------------------------------
 OUT=$(sql <<SQL
@@ -114,8 +121,8 @@ CREATE TABLE sendable AS SELECT * FROM outbound WHERE document_key NOT IN (SELEC
 SELECT string_agg(DISTINCT document_key || ':' || segnam || ':' || rule, ' ') FROM problems WHERE severity = 'error';
 SQL
 )
-e2e_assert_eq "validate: only booking 5 is stopped, for its missing mandatory segment" \
-	"5:E1BPSBONEW:mandatory_missing" "$(echo "$OUT" | first)"
+e2e_assert_eq "validate: only booking 5 is stopped, for its second passenger segment" \
+	"5:E1BPSBONEW:too_many" "$(echo "$OUT" | first)"
 
 # --- 4. send without confirming, "crash", resend with the same TIDs, confirm --
 # The watermark is kept by the job; SAP (a4h) stamps EDIDC in UTC. It is passed to
