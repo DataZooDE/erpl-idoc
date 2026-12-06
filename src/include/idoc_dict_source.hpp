@@ -12,6 +12,13 @@
 
 namespace duckdb {
 
+// The first line of an error from reading a dictionary: DuckDB appends the SQL generated around the
+// user's argument ("LINE 1: SELECT field_name, ..."), which only confuses (#67).
+inline std::string DictErrorLine(const std::string &error) {
+	auto nl = error.find('\n');
+	return nl == std::string::npos ? error : error.substr(0, nl);
+}
+
 inline std::string DictSqlEscape(const std::string &s) {
 	std::string out;
 	for (char c : s) {

@@ -43,7 +43,7 @@ static std::unordered_map<std::string, size_t> LoadSegmentLengths(ClientContext 
 	                     "CAST(\"length\" AS BIGINT)) FROM " +
 	                     DictSource(dict) + " GROUP BY 1");
 	if (res->HasError()) {
-		throw BinderException("COPY (FORMAT sap_idoc): cannot read dictionary '%s': %s", dict, res->GetError());
+		throw BinderException("COPY (FORMAT sap_idoc): cannot read dictionary '%s': %s", dict, DictErrorLine(res->GetError()));
 	}
 	std::unordered_map<std::string, size_t> out;
 	for (auto &row : duckdb_compat::FetchRows(*res)) {

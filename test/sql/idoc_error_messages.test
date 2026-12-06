@@ -1,0 +1,54 @@
+# name: test/sql/idoc_error_messages.test
+# description: errors say what is wrong in the user's terms (#67): segment names in any case, the
+#              field decoders return NULL for the other record type, a missing dictionary is one line,
+#              a strict typed error names the segment number plainly
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# segment names are case-insensitive everywhere, as in sap_idoc_encode_segment
+query I
+SELECT count(*) FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'e1bpsbonew', 'test/fixtures/flight_dict.csv');
+----
+1
+
+query T
+SELECT sap_idoc_decode('e1bpsbonew', sdata, 'test/fixtures/flight_dict.csv').airlineid
+FROM sap_idoc_read('test/fixtures/flight.idoc') WHERE segnam = 'E1BPSBONEW';
+----
+LH
+
+# the field decoders return NULL for the other record type, so they can run over a mixed table
+query II
+SELECT count(sap_idoc_data_fields(raw_record)), count(sap_idoc_control_fields(raw_record))
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+----
+2	1
+
+# a dictionary that cannot be read: the reader's error, without the SQL generated around it (whose
+# "offset" would be a second quoted name)
+statement error
+SELECT * FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/no_such_dict.csv');
+----
+<REGEX>:[^"]*"test/fixtures/no_such_dict\.csv"[^"]*
+
+statement error
+SELECT sap_idoc_decode('E1BPSBONEW', '', 'test/fixtures/no_such_dict.csv');
+----
+<REGEX>:[^"]*"test/fixtures/no_such_dict\.csv"[^"]*
+
+# the strict typed error names the segment number without padding
+statement ok
+CREATE TABLE bad AS SELECT document_key, record_index, record_type,
+  CASE WHEN record_type = 'D' AND sap_idoc_data_fields(raw_record).segnam = 'E1BPSBONEW'
+       THEN sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2, 'LH 04002030133200000042Y')
+       ELSE raw_record END AS raw_record
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+statement ok
+COPY (SELECT raw_record FROM bad ORDER BY record_index) TO '__TEST_DIR__/v67_bad.idoc' (FORMAT sap_idoc);
+
+statement error
+SELECT * FROM sap_idoc_read_segment('__TEST_DIR__/v67_bad.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true);
+----
+in segment E1BPSBONEW #2 of document 1

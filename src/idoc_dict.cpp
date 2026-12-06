@@ -53,7 +53,7 @@ static DictResult QueryDict(ClientContext &context, const std::string &dict) {
 	Connection con(*context.db);
 	auto res = con.Query("SELECT * FROM " + DictSource(dict));
 	if (res->HasError()) {
-		throw BinderException("failed to read dictionary: " + res->GetError());
+		throw BinderException("failed to read dictionary: " + DictErrorLine(res->GetError()));
 	}
 	DictResult out;
 	out.names = duckdb_compat::ResultNames(*res);
