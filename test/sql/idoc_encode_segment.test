@@ -87,3 +87,47 @@ statement error
 SELECT sap_idoc_encode_segment(s, {airlineid: 'LH'}, 'test/fixtures/flight_dict.csv') FROM (VALUES ('E1BPSBONEW')) t(s);
 ----
 segnam and dict must be constant
+
+# --- #63: numbers and dates that would arrive wrong ----------------------------------------------
+# a DOUBLE in a text field would carry float noise (0.30000000000000004) into the IDoc
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {passname: 0.1::DOUBLE + 0.2::DOUBLE}, 'test/fixtures/flight_dict.csv');
+----
+DOUBLE
+
+# text in a DATS or TIMS field must be a date or time
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {flightdate: '20300231'}, 'test/fixtures/flight_dict.csv');
+----
+is not a date
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {flightdate: '2030'}, 'test/fixtures/flight_dict.csv');
+----
+is not a date
+
+# an ISO date as text says what the field takes
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {flightdate: '2026-12-07'}, 'test/fixtures/flight_dict.csv');
+----
+DATS takes a DATE or text YYYYMMDD
+
+# valid text still works: a date, the SAP initial date, and blank
+query T
+SELECT trim(substr(sap_idoc_encode_segment('E1BPSBONEW', {flightdate: f}, 'test/fixtures/flight_dict.csv'), o + 1, 8)) = trim(f)
+FROM (VALUES ('20301215'), ('00000000'), ('')) t(f),
+     (SELECT "offset" AS o FROM 'test/fixtures/flight_dict.csv' WHERE segnam = 'E1BPSBONEW' AND field_name = 'FLIGHTDATE');
+----
+true
+true
+true
+
+statement error
+SELECT sap_idoc_encode_segment('E1WPB01', {vorgzeit: '256100'}, 'test/fixtures/idocs/WPUBON01.dict.csv');
+----
+is not a time
+
+query T
+SELECT trim(sap_idoc_encode_segment('E1WPB01', {vorgzeit: '235959'}, 'test/fixtures/idocs/WPUBON01.dict.csv')) LIKE '%235959%';
+----
+true

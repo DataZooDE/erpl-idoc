@@ -71,3 +71,39 @@ statement error
 SELECT * FROM sap_idoc_number('unknown', 'test/fixtures/flight_ext.structure.csv');
 ----
 document 9: segment E1NOSUCH is not in the structure
+
+# --- #65: the keys must say where a segment goes; a duplicate or a NULL is an error, never a
+#     guess by physical row order
+statement ok
+CREATE TABLE dup_ord AS SELECT * FROM (VALUES (5, 1, 'E1SBO_CRE'), (5, 2, 'E1BPSBONEW'), (5, 2, 'E1BPSBONEW'))
+  t(document_key, ord, segnam);
+
+statement error
+SELECT * FROM sap_idoc_number('dup_ord', 'test/fixtures/flight_ext.structure.csv');
+----
+document 5: ord 2 is given to 2 segments
+
+# a parent and its child on the same ord: the same error, whichever comes first in the table
+statement ok
+CREATE TABLE tie AS SELECT * FROM (VALUES (6, 10, 'E1BPSBONEW'), (6, 10, 'E1SBO_CRE')) t(document_key, ord, segnam);
+
+statement error
+SELECT * FROM sap_idoc_number('tie', 'test/fixtures/flight_ext.structure.csv');
+----
+document 6: ord 10 is given to 2 segments
+
+statement ok
+CREATE TABLE null_ord AS SELECT * FROM (VALUES (7, 1, 'E1SBO_CRE'), (7, NULL, 'E1BPSBONEW')) t(document_key, ord, segnam);
+
+statement error
+SELECT * FROM sap_idoc_number('null_ord', 'test/fixtures/flight_ext.structure.csv');
+----
+document 7: segment E1BPSBONEW has no ord (NULL)
+
+statement ok
+CREATE TABLE null_doc AS SELECT * FROM (VALUES (NULL, 1, 'E1SBO_CRE')) t(document_key, ord, segnam);
+
+statement error
+SELECT * FROM sap_idoc_number('null_doc', 'test/fixtures/flight_ext.structure.csv');
+----
+segment E1SBO_CRE has no document_key (NULL)
