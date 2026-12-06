@@ -254,7 +254,7 @@ severity, message`); no rows means sound. `document_key` restarts in every file,
 - Structure rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
   `mandatory_missing` (per parent instance), `segnum_not_canonical`.
 - Envelope rules: `docnum_mismatch`, `mandt_mismatch`, `idoctyp_mismatch`, `cimtyp_mismatch`,
-  `no_control_record`.
+  `no_control_record`, `duplicate_control_record`, and `no_data_records` (severity `warning`).
 - Value rules, from the dictionary: `numc_invalid`, `dats_invalid`, `tims_invalid`, `dec_invalid`,
   `data_outside_fields`.
 
