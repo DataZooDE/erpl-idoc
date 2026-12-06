@@ -40,8 +40,8 @@ byte, so reading with the wrong one of those gives wrong characters, not an erro
 UTF-8 file read as latin-1 comes out `MÃ¼ller`. Check one known name when you settle on a code page
 for a partner's files.
 
-A file that starts with a UTF-8 byte-order mark (BOM), as some Windows tools write, isn't
-recognised as an IDoc file. Remove the three bytes `EF BB BF` before reading it.
+A UTF-8 byte-order mark (BOM) at the start of a file, as some Windows tools write, is skipped.
+So are blank lines in a file with one record per line.
 
 ## IDoc-XML
 
@@ -78,8 +78,10 @@ SELECT count(*) FROM sap_idoc_read_control('s3://my-bucket/idocs/2026/*.idoc');
 
 ## Damaged files
 
-A truncated **fixed-width** file stops the query. `lenient := true` instead reads the records up
-to the first incomplete one:
+A damaged **fixed-width** file stops the query with an error naming the file and the byte where
+the damage is: the file ends inside a record (truncated), or a record is neither a control record
+nor a data record (a byte missing or extra before it, so everything after would be read shifted).
+`lenient := true` instead reads the records up to the damage:
 
 ```sql
 SELECT count(*) AS complete_records FROM sap_idoc_read_raw('truncated.idoc', lenient := true);
@@ -88,9 +90,8 @@ SELECT count(*) AS complete_records FROM sap_idoc_read_raw('truncated.idoc', len
 What `lenient` cannot do:
 - **Tell you that the last IDoc lost segments.** An IDoc cut after a complete record comes back
   looking whole. Compare the record count with what the sender reported.
-- **Recover a fixed-width file with a byte missing or added mid-file.** Every record after the
-  damage is shifted, and `lenient` returns them as garbage rather than stopping. Don't use
-  `lenient` on such a file.
+- **Recover the records after a byte missing or added mid-file.** Everything after the damage is
+  shifted; `lenient` stops there, so the IDocs after it are not read at all.
 - **Recognise a cut final line in a line-framed file.** The file port's short lines are padded to
   a full record, so a final line cut in the middle, with no line break after it, reads like a short
   record: its missing fields come back blank. A file the sender wrote completely ends in a line
