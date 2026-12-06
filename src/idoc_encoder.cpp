@@ -9,6 +9,7 @@
 #include "idoc_format.hpp"
 #include "idoc_doc.hpp"
 #include "idoc_scalar_compat.hpp"
+#include "duckdb_compat.hpp"
 #include "erpl_idoc_banner.hpp"
 
 namespace duckdb {
@@ -140,16 +141,17 @@ static unique_ptr<FunctionData> EncodeControlBind(ClientContext &context, vector
 	if (type.id() == LogicalTypeId::STRUCT) {
 		bind->by_name = true;
 		for (auto &child : StructType::GetChildTypes(type)) {
+			const std::string child_name = duckdb_compat::Str(child.first); // an Identifier on DuckDB 2.0
 			idx_t found = erpl_idoc::EDI_DC40_FIELD_COUNT;
 			for (idx_t f = 0; f < erpl_idoc::EDI_DC40_FIELD_COUNT; f++) {
-				if (StringUtil::CIEquals(child.first, erpl_idoc::EDI_DC40_FIELDS[f].name)) {
+				if (StringUtil::CIEquals(child_name, erpl_idoc::EDI_DC40_FIELDS[f].name)) {
 					found = f;
 				}
 			}
 			if (found == erpl_idoc::EDI_DC40_FIELD_COUNT) {
 				throw BinderException("sap_idoc_encode_control: EDI_DC40 has no field %s (the fields are the "
 				                      "columns of sap_idoc_read_control: idoctyp, mestyp, sndprn, rcvprn, arckey, ...)",
-				                      StringUtil::Upper(child.first));
+				                      StringUtil::Upper(child_name));
 			}
 			bind->field_of_child.push_back(found);
 		}
