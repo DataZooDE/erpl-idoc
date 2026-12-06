@@ -216,6 +216,37 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 		return "";
 	}
 	auto type = v.type().id();
+	const bool numeric_field = r.datatype == "NUMC" || r.datatype == "DEC" || r.datatype == "CURR" ||
+	                           r.datatype == "QUAN" || r.datatype == "INT1" || r.datatype == "INT2" ||
+	                           r.datatype == "INT4" || r.datatype == "FLTP";
+	if ((type == LogicalTypeId::DOUBLE || type == LogicalTypeId::FLOAT) && !numeric_field) {
+		// #63: its text would carry float noise (0.30000000000000004) into the IDoc unnoticed
+		throw InvalidInputException("sap_idoc_encode_segment: %s-%s is %s text; a DOUBLE such as %s would be "
+		                            "written with float noise. Pass a DECIMAL, e.g. CAST(x AS DECIMAL(15,2)), "
+		                            "or format it: printf('%%.2f', x)",
+		                            segnam, r.name, r.datatype, v.ToString());
+	}
+	if ((r.datatype == "DATS" && type != LogicalTypeId::DATE) || (r.datatype == "TIMS" && type != LogicalTypeId::TIME)) {
+		// #63: text (or a number) for a date or time is checked as SAP would read it
+		const bool dats = r.datatype == "DATS";
+		auto text = v.ToString();
+		bool ok = text.size() == (dats ? 8u : 6u) && text.find_first_not_of("0123456789") == std::string::npos;
+		if (ok && dats && text != "00000000") {
+			int32_t y = std::stoi(text.substr(0, 4)), m = std::stoi(text.substr(4, 2)), d = std::stoi(text.substr(6, 2));
+			ok = Date::IsValid(y, m, d);
+		} else if (ok && !dats) {
+			ok = std::stoi(text.substr(0, 2)) < 24 && std::stoi(text.substr(2, 2)) < 60 &&
+			     std::stoi(text.substr(4, 2)) < 60;
+		}
+		if (!ok) {
+			throw InvalidInputException(dats ? "sap_idoc_encode_segment: %s-%s: '%s' is not a date; DATS takes a "
+			                                   "DATE or text YYYYMMDD"
+			                                 : "sap_idoc_encode_segment: %s-%s: '%s' is not a time; TIMS takes a "
+			                                   "TIME or text HHMMSS",
+			                            segnam, r.name, text);
+		}
+		return text;
+	}
 	if (r.datatype == "DATS" && type == LogicalTypeId::DATE) {
 		int32_t y, m, d;
 		Date::Convert(v.GetValue<date_t>(), y, m, d);
