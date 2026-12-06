@@ -1,9 +1,9 @@
 -- ============================================================================
 -- Reading an IDoc file: the control record, the segments, named and typed fields
 -- ============================================================================
--- test/fixtures/flight.idoc is one FLIGHTBOOKING_CREATEFROMDAT01 IDoc, as an SAP
--- file port writes it: a 524-byte control record (EDI_DC40), then one 1063-byte
--- data record (EDI_DD40) per segment. The segment's payload (SDATA) is 1000
+-- test/fixtures/flight.idoc is one FLIGHTBOOKING_CREATEFROMDAT01 IDoc in the
+-- classic fixed-width layout: a 524-byte control record (EDI_DC40), then one
+-- 1063-byte data record (EDI_DD40) per segment. The segment's payload (SDATA) is 1000
 -- characters of fixed-width fields; which fields, where, is the IDoc type's
 -- segment dictionary -- here test/fixtures/flight_dict.csv, read from SAP once.
 --

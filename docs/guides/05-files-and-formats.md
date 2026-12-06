@@ -6,7 +6,7 @@ An IDoc file is laid out in one of three ways. The readers detect which:
 
 | Framing | What it is | Written by |
 |---|---|---|
-| fixed | records back to back: 524 characters for the control record, 1063 per data record | classic file ports, many middleware tools |
+| fixed | records back to back: 524 bytes for the control record, 1063 per data record | classic file ports, many middleware tools |
 | `lf` / `crlf` | one record per line | SAP's file port (`TRANSFER … LENGTH SEGLEN + 63`), so a data record is only as long as its segment |
 | IDoc-XML | `<IDOC BEGIN="1">…` | XML ports, B2B gateways |
 
@@ -34,7 +34,14 @@ SELECT passname FROM sap_idoc_read_segment('flight_latin1.idoc', 'E1BPSBONEW', '
   characters: an umlaut is two bytes but one position. Such lines are sliced by character, so the
   fields after an umlaut stay in place.
 
-Reading with the wrong code page stops the query with a hint, rather than returning garbled text.
+Choose the code page for the file's producer. Reading single-byte text as `'utf-8'` (the
+default) or `'ascii'` stops the query with a hint. `'latin-1'` and `'cp1252'`, though, accept every
+byte, so reading with the wrong one of those gives wrong characters, not an error: `Müller` from a
+UTF-8 file read as latin-1 comes out `MÃ¼ller`. Check one known name when you settle on a code page
+for a partner's files.
+
+A file that starts with a UTF-8 byte-order mark (BOM), as some Windows tools write, isn't
+recognised as an IDoc file. Remove the three bytes `EF BB BF` before reading it.
 
 ## IDoc-XML
 
@@ -71,18 +78,32 @@ SELECT count(*) FROM sap_idoc_read_control('s3://my-bucket/idocs/2026/*.idoc');
 
 ## Damaged files
 
-`lenient := true` reads the complete records of a truncated file and stops at the broken one,
-instead of failing:
+A truncated **fixed-width** file stops the query. `lenient := true` instead reads the records up
+to the first incomplete one:
 
 ```sql
-SELECT count(*) AS readable_records FROM sap_idoc_read_raw('flight.idoc', lenient := true);
+SELECT count(*) AS complete_records FROM sap_idoc_read_raw('truncated.idoc', lenient := true);
 ```
 
-With `typed := true`, a value that isn't what the dictionary says (a date `20301399`, letters in
-NUMC) stops the query, naming the file, the segment and the field. `strict := false` reads such
-values as NULL instead.
+What `lenient` cannot do:
+- **Tell you that the last IDoc lost segments.** An IDoc cut after a complete record comes back
+  looking whole. Compare the record count with what the sender reported.
+- **Recover a fixed-width file with a byte missing or added mid-file.** Every record after the
+  damage is shifted, and `lenient` returns them as garbage rather than stopping. Don't use
+  `lenient` on such a file.
+- **Recognise a cut final line in a line-framed file.** The file port's short lines are padded to
+  a full record, so a final line cut in the middle, with no line break after it, reads like a short
+  record: its missing fields come back blank. A file the sender wrote completely ends in a line
+  break.
+
+With `typed := true`, a date, time or decimal that isn't what the dictionary says (`20300231`,
+`12.5x`) stops the query, naming the file, the segment and the field. `strict := false` reads such
+values as NULL instead. NUMC fields are read as text, so letters in a NUMC field are not an error
+when reading: `sap_idoc_validate` reports them (`numc_invalid`).
 
 ## Byte for byte
 
 `sap_idoc_read_raw` returns each record's exact bytes, and `COPY (SELECT raw_record …) TO …
-(FORMAT sap_idoc)` writes them back. A file read and written again is identical, byte for byte.
+(FORMAT sap_idoc)` writes them back. A fixed-width file read and written again is identical, byte
+for byte. A line-framed file needs the same `framing` on the way out, and a file port's
+segment-length lines also the `dict`, to come back identical.

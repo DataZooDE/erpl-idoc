@@ -8,7 +8,8 @@
 --   2. turn away what cannot be mapped -- with a reason the partner understands,
 --   3. build one FLIGHTBOOKING_CREATEFROMDAT01 IDoc per good booking,
 --   4. check the IDocs against the type's syntax before anything leaves,
---   5. write the file SAP's inbound file port picks up.
+--   5. write the file SAP's inbound file port picks up,
+--   6. read it back.
 --
 -- Offline: the dictionary and the segment structure were read from SAP once
 -- (sap_idoc_dictionary / sap_idoc_structure) and kept as CSV files.
@@ -23,6 +24,8 @@ SET VARIABLE structure = 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.stru
 SET VARIABLE run_at = TIMESTAMP '2026-12-06 09:30:00';   -- the run's date and time, for CREDAT/CRETIM
 
 -- --- 1. the partner's file, as it arrives -----------------------------------
+-- all_varchar: read every column as text, so nothing is guessed -- a customer number or a
+-- postal code read as a number would lose its leading zeros.
 CREATE OR REPLACE TABLE inbound AS
 SELECT * FROM read_csv('examples/data/agency_bookings.csv', delim = ';', header = true, all_varchar = true);
 
@@ -91,7 +94,7 @@ FROM accepted;
 -- SEGNUM, PSGNUM and HLEVEL follow from the segment tree; the table is passed by name
 CREATE OR REPLACE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', getvariable('structure'));
 
--- --- 4. control records, then the IDoc records ---------------------------------
+-- --- 3b. control records, then the IDoc records -------------------------------
 -- The 36 EDI_DC40 fields in their order; only a handful matter for inbound processing.
 CREATE OR REPLACE MACRO control_record(idoctyp, mestyp, partner_system, arckey) AS
   sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', idoctyp, '', mestyp, '', '', '', '', '',
@@ -109,14 +112,14 @@ UNION ALL
 SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, sdata)
 FROM numbered;
 
--- --- 5. the type's syntax, checked before anything leaves -----------------------
+-- --- 4. the type's syntax, checked before anything leaves -----------------------
 SELECT CASE WHEN (SELECT count(*) FROM sap_idoc_validate('outbound', getvariable('structure'), getvariable('dict'))) = 0
             THEN 'PASS the three accepted bookings are valid FLIGHTBOOKING_CREATEFROMDAT01 IDocs'
             ELSE error('FAIL validation: ' || (SELECT string_agg(document_key || ' ' || segnam || ' ' || rule, '; ')
                                                  FROM sap_idoc_validate('outbound', getvariable('structure'),
                                                                         getvariable('dict')))) END AS check_syntax;
 
--- --- 6. the file for SAP's inbound file port -------------------------------------
+-- --- 5. the file for SAP's inbound file port -------------------------------------
 -- A Unicode SAP's file port reads one record per line, each data record as long as its
 -- segment (SEGLEN + 63 characters), in UTF-8. 'dict' tells COPY each segment's length.
 -- (A fixed-width file cannot hold the umlauts: a record would be longer in bytes than
@@ -124,7 +127,7 @@ SELECT CASE WHEN (SELECT count(*) FROM sap_idoc_validate('outbound', getvariable
 COPY (SELECT raw_record FROM outbound ORDER BY document_key, record_index)
   TO 'examples/02_order_intake/out_bookings.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/fixtures/flight_dict.csv');
 
--- read the file back: every passenger arrived, accents and dates intact
+-- --- 6. read the file back: every passenger arrived, accents and dates intact -----
 SELECT CASE WHEN (SELECT string_agg(passname || '|' || strftime(flightdate, '%Y-%m-%d') || '|' || class, ',' ORDER BY passname)
                   FROM sap_idoc_read_segment('examples/02_order_intake/out_bookings.idoc', 'E1BPSBONEW',
                                              getvariable('dict'), typed := true))

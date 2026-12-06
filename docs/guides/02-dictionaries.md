@@ -18,6 +18,11 @@ SELECT repeat('  ', hlevel - 1) || segnam AS segment, parseg, mandatory, occmin,
 FROM 'pos.structure.csv' ORDER BY nr;
 ```
 
+Each segment names its parent (`parseg`) and its level (`hlevel`). `occmax` is how often it may
+occur under one instance of its parent; `mandatory` says whether it must occur at all. For a segment
+that heads a group of segments, these are the group's values: how often the group repeats, and
+whether the group is required.
+
 For WPUBON01 (POS receipts), a receipt (`E1WPB01`) may occur any number of times per IDoc, its
 lines (`E1WPB02`) up to 500 times per receipt, and a payment (`E1WPB06`) is mandatory. These are
 the values SAP's own IDoc syntax check uses.
@@ -25,11 +30,20 @@ the values SAP's own IDoc syntax check uses.
 ## The dictionary
 
 ```sql
-SELECT segnam, field_name, "offset", length, datatype, decimals
+SELECT segnam, field_name, "offset", length, datatype
 FROM 'flight.dict.csv' WHERE segnam = 'E1BPSBONEW' ORDER BY field_pos;
 ```
 
-A dictionary can be CSV, Parquet or JSON, or a table. Any relation with these columns works.
+`decimals` is what makes a DEC, CURR or QUAN field read as `DECIMAL`. A dictionary read from SAP
+fills it from each field's domain:
+
+```sql
+SELECT segnam, field_name, datatype, length, decimals
+FROM 'billing.dict.csv' WHERE datatype = 'DEC' AND decimals > 0 LIMIT 4;
+```
+
+`mandatory` in the dictionary is the field's segment's flag, repeated on each of its fields. A
+dictionary can be CSV, Parquet or JSON, or a table: any relation with these columns works.
 
 ## Without SAP: write one by hand
 
@@ -44,13 +58,19 @@ CREATE TABLE my_fields AS SELECT * FROM (VALUES
 ) t(segnam, field_pos, field_name, length, datatype);
 
 SELECT segnam, field_name, "offset", length FROM sap_idoc_dict_offsets('my_fields');
+
+-- keep the result as the dictionary
+CREATE TABLE my_dict AS SELECT * FROM sap_idoc_dict_offsets('my_fields');
 ```
+
+A segment tree written by hand needs `segnam`, `parseg` (empty for a top-level segment), `hlevel`,
+`occmin`, `occmax` and `mandatory`, and `nr` for the order of the segments.
 
 `sap_idoc_dict_validate` and `sap_idoc_structure_validate` report structural problems: overlapping
 fields, fields past `SDATA`, unknown parents, cycles. An empty result means sound:
 
 ```sql
-SELECT count(*) AS problems FROM sap_idoc_dict_validate('flight.dict.csv');
+SELECT count(*) AS problems FROM sap_idoc_dict_validate('my_dict');
 ```
 
 ## From SAP

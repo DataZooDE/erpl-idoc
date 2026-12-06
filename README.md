@@ -74,8 +74,10 @@ published, and DuckDB 1.4.x is no longer supported. To build from source, see th
 
 ## ⚡ Quick start
 
-The SQL on this page runs as shown. `make check_docs` runs every block against the build, with
-the files from `test/fixtures` under the names used here.
+The SQL on this page runs as shown: `make check_docs` runs every block against the build. The
+sample files it uses come from `test/fixtures`; `bash scripts/doc_snippets/fixtures.sh ~/idoc-docs`
+puts them in a directory under the names used here, and [guide 1](docs/guides/01-getting-started.md)
+says which file is which.
 
 The control record: who sent what.
 
@@ -108,9 +110,10 @@ SELECT idoctyp, count(*) AS idocs FROM sap_idoc_read_control('inbox/*.idoc') GRO
 
 ## 📚 Documentation
 
-**Guides**, to read in order:
+**Guides**, to read in order. To follow along, one command puts the sample files in a directory
+(guide 1 says which file is which): `bash scripts/doc_snippets/fixtures.sh ~/idoc-docs`.
 
-| | |
+| Guide | What it covers |
 |---|---|
 | [1 · Getting started](docs/guides/01-getting-started.md) | what an IDoc file is; reading control records, segments and fields |
 | [2 · Dictionaries and segment trees](docs/guides/02-dictionaries.md) | where field names, types and the segment tree come from; from SAP or by hand |
@@ -120,8 +123,9 @@ SELECT idoctyp, count(*) AS idocs FROM sap_idoc_read_control('inbox/*.idoc') GRO
 
 **Examples:** complete scenarios that check themselves, run by `make examples` like tests.
 
-| | |
+| Example | What it shows |
 |---|---|
+| [Reading an IDoc file](examples/01_read_basics/) | control record, segments, named and typed fields |
 | [Order intake from a trading partner](examples/02_order_intake/) | a partner's CSV, code lists, rejections with reasons, IDocs, a file for SAP's inbound port |
 | [POS receipts from store systems](examples/03_pos_receipts/) | many receipts with many lines and returns as WPUBON01; the sales report and reconciliation from them |
 | [Searching an IDoc archive](examples/04_archive_search/) | inventory of a folder of mixed files; find a document by a business value or the partner's reference |
@@ -154,6 +158,7 @@ the same way as a file:
 |---|---|
 | `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table or file shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
 | `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike |
+| `sap_idoc_decode_records((subquery), dict [, encoding])` | what `sap_idoc_decode_fields` returns, for records given as a subquery instead of a table name |
 | `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
 
 Parameters of the flat-file readers:
@@ -199,7 +204,7 @@ path** and read the whole file into memory.
 gives real `DECIMAL`s:
 
 ```sql
-SELECT field_name, datatype, decimals FROM 'billing.dict.csv' WHERE datatype IN ('CURR', 'QUAN') LIMIT 3;
+SELECT field_name, datatype, decimals FROM 'billing.dict.csv' WHERE datatype = 'DEC' AND decimals > 0 LIMIT 3;
 ```
 
 DECIMAL text is read as written:
@@ -220,11 +225,13 @@ COPY (<one BLOB/VARCHAR column of records, in file order>)
 ```
 
 With `framing 'lf'` and a `dict`, each data record is written only as long as its segment: what
-SAP's file port writes, and the only shape that holds multi-byte UTF-8 text.
+SAP's file port writes, and the only shape that holds multi-byte UTF-8 text. `validate` (on by
+default) checks each record's **width**, nothing more. Check IDocs with `sap_idoc_validate` before
+writing them.
 
 | Function | Produces |
 |---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, text placed by character. A value too long, with too many decimals, or for an unknown field is an error, never a silent cut |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, text placed by character. A value too long, with too many decimals, or for an unknown field is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field takes a DOUBLE's full text (`0.30000000000000004`) |
 | `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam` |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record |
 | `sap_idoc_encode_control(values)` | an `EDI_DC40` record from its 36 fields, in order |
@@ -249,8 +256,12 @@ means sound.
 - Value rules, from the dictionary: `numc_invalid`, `dats_invalid`, `tims_invalid`, `dec_invalid`,
   `data_outside_fields`.
 
-Occurrences and mandatory segments are SAP's own: a segment group repeats as its `GRP_OCCMAX` says.
-Business rules ("does the flight exist?") are SQL joins of your own.
+Occurrences and mandatory segments are SAP's own: a group of segments repeats as often as SAP's
+definition of the group allows (`GRP_OCCMAX` in `IDOCTYPE_READ_COMPLETE`). Business rules ("does the
+flight exist?") are SQL joins of your own.
+
+`sap_idoc_validate` checks one file, or one table of records, at a time. `document_key` restarts
+in every file, so don't pass a glob over several files.
 
 ### Converting (flat ⇄ XML)
 

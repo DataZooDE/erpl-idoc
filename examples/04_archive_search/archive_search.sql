@@ -3,8 +3,8 @@
 -- ============================================================================
 -- An interface keeps every IDoc file it ever exchanged. Support asks: which
 -- types came in, from whom, how many -- and in which file is the booking for
--- passenger "Jörg Weiß"? Files differ: SAP file ports in fixed width, a
--- Unicode port's UTF-8 lines, a POS system's receipts. Every flat-file reader
+-- passenger "Jörg Weiß"? Files differ: fixed-width files, a Unicode file
+-- port's UTF-8 lines, a POS system's receipts. Every flat-file reader
 -- takes a path, a glob or a LIST of globs and detects each file's framing.
 --
 -- Run after examples 02 and 03 (they write two of the files searched here):
@@ -12,25 +12,26 @@
 -- ============================================================================
 
 SET VARIABLE archive = ['test/fixtures/idocs/*.idoc', 'examples/02_order_intake/out_*.idoc',
-                        'examples/03_pos_receipts/out_*.idoc'];
+                        'examples/03_pos_receipts/out_pos_*.idoc'];
 
 -- 1. the inventory: every IDoc in every file, from its control record
 CREATE OR REPLACE TABLE inventory AS
-SELECT regexp_extract(filename, '[^/]+$') AS file, document_key, idoctyp, mestyp, sndprn AS sender, credat, arckey
+SELECT filename, regexp_extract(filename, '[^/]+$') AS file, document_key, idoctyp, mestyp, sndprn AS sender,
+       credat, arckey
 FROM sap_idoc_read_control(getvariable('archive'), filename := true);
 
 SELECT idoctyp, count(*) AS idocs, count(DISTINCT file) AS files, string_agg(DISTINCT sender, ', ') AS senders
 FROM inventory GROUP BY idoctyp ORDER BY idocs DESC, idoctyp;
 
 -- 2. find a document by a business value: the passenger, across the whole archive
---    (document_key restarts in every file: join and report on (file, document_key)).
+--    (document_key restarts in every file: join on (filename, document_key)).
 --    An archive has bad records: typed := true stops at the first date that is not
 --    one, naming the file and segment; strict := false reads such a value as NULL.
 CREATE OR REPLACE TABLE found AS
 SELECT regexp_extract(s.filename, '[^/]+$') AS file, s.document_key, s.passname, s.flightdate, i.arckey
 FROM sap_idoc_read_segment(getvariable('archive'), 'E1BPSBONEW', 'test/fixtures/flight_dict.csv',
                            filename := true, typed := true, strict := false) s
-JOIN inventory i ON i.file = regexp_extract(s.filename, '[^/]+$') AND i.document_key = s.document_key
+JOIN inventory i ON i.filename = s.filename AND i.document_key = s.document_key   -- the full path
 WHERE s.passname ILIKE '%weiß%';
 
 SELECT * FROM found;

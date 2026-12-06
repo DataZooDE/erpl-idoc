@@ -19,7 +19,8 @@ SET VARIABLE structure = 'test/fixtures/idocs/WPUBON01.structure.csv';
 
 CREATE OR REPLACE TABLE pos_lines AS
 SELECT * FROM read_csv('examples/data/pos_export.csv', header = true,
-                       types = {'register': 'VARCHAR', 'receipt': 'VARCHAR', 'article': 'VARCHAR'});
+                       types = {'register': 'VARCHAR', 'receipt': 'VARCHAR', 'article': 'VARCHAR',
+                                'quantity': 'DECIMAL(13,3)', 'unit_price': 'DECIMAL(11,2)'});
 
 -- one IDoc per store and business day
 CREATE OR REPLACE TABLE idocs AS
@@ -29,17 +30,23 @@ FROM (SELECT DISTINCT store, sold_at::DATE AS business_day FROM pos_lines);
 -- receipts and their lines, with the IDoc they go into
 CREATE OR REPLACE TABLE lines AS
 SELECT i.document_key, l.*,
+       round(l.quantity * l.unit_price, 2) AS line_value,
        dense_rank() OVER (PARTITION BY i.document_key ORDER BY l.register, l.receipt) AS receipt_no,
        row_number() OVER (PARTITION BY i.document_key, l.register, l.receipt ORDER BY l.article) AS line_no
 FROM pos_lines l JOIN idocs i ON i.store = l.store AND i.business_day = l.sold_at::DATE;
 
 -- --- the segments, in document order -----------------------------------------
+-- WPUBON01 keeps quantities and amounts as text (CHAR). Format them yourself: a DOUBLE such as
+-- 0.1 + 0.2 would be written as 0.30000000000000004, and nothing downstream would notice.
+-- Here every amount goes through printf('%.2f'). The price condition (E1WPB03, PN10) carries the
+-- line's sales value -- what the till charged, rounded to the cent -- so that a receipt's lines
+-- add up to its payment exactly, weighed goods (0.875 kg) included.
 -- ord: receipt by receipt -- the header, each line and its price, then the payment.
 CREATE OR REPLACE TABLE segments AS
 WITH receipts AS (
   SELECT document_key, receipt_no, any_value(store) AS store, any_value(register) AS register,
          any_value(receipt) AS receipt, any_value(sold_at) AS sold_at, any_value(payment) AS payment,
-         any_value(currency) AS currency, sum(quantity * unit_price) AS total
+         any_value(currency) AS currency, sum(line_value) AS total
   FROM lines GROUP BY document_key, receipt_no)
 SELECT document_key, receipt_no * 10000 AS ord, 'E1WPB01' AS segnam,
        sap_idoc_encode_segment('E1WPB01', {poskreis: store, kassid: register, vorgdatum: sold_at::DATE,
@@ -55,7 +62,7 @@ FROM lines
 UNION ALL
 SELECT document_key, receipt_no * 10000 + line_no * 10 + 1, 'E1WPB03',
        sap_idoc_encode_segment('E1WPB03', {vorzeichen: '+', kondition: 'PN10',
-                               kondvalue: printf('%.2f', unit_price)}, getvariable('dict'))
+                               kondvalue: printf('%.2f', abs(line_value))}, getvariable('dict'))
 FROM lines
 UNION ALL
 SELECT document_key, receipt_no * 10000 + 9999, 'E1WPB06',
@@ -104,6 +111,6 @@ COPY (SELECT raw_record FROM outbound ORDER BY document_key, record_index)
   TO 'examples/03_pos_receipts/out_pos_20261205.idoc' (FORMAT sap_idoc);
 
 SELECT CASE WHEN (SELECT count(*) FROM sap_idoc_read('examples/03_pos_receipts/out_pos_20261205.idoc')
-                  WHERE segnam = 'E1WPB02') = 9
-            THEN 'PASS the file holds the nine receipt lines of the export'
+                  WHERE segnam = 'E1WPB02') = 10
+            THEN 'PASS the file holds the ten receipt lines of the export'
             ELSE error('FAIL line count in the file') END AS check_file;

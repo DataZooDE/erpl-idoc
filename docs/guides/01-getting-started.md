@@ -13,13 +13,40 @@ INSTALL erpl_idoc FROM community;
 LOAD erpl_idoc;
 ```
 
+## Follow along
+
+The guides use a handful of sample files under short names: `flight.idoc`, `flight.dict.csv`,
+`inbox/`, and so on. From a checkout of this repository, one command puts them in a directory:
+
+```text
+bash scripts/doc_snippets/fixtures.sh ~/idoc-docs && cd ~/idoc-docs
+```
+
+| Name in the guides | In the repository |
+|---|---|
+| `flight.idoc`, `flight_utf8.idoc`, `flight_latin1.idoc`, `flight.xml`, `truncated.idoc` | `test/fixtures/` |
+| `flight.dict.csv` | `test/fixtures/flight_dict.csv` |
+| `flight.structure.csv` | `test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv` |
+| `pos.*`, `billing.*`, `address.*` | `test/fixtures/idocs/WPUBON01.*`, `ACC_BILLING02.*`, `ADRMAS03.*` |
+| `sap_port_utf8.idoc` | `test/fixtures/w43_utf8.idoc` |
+| `inbox/*.idoc` | `test/fixtures/idocs/*.idoc` |
+
+The dictionaries and segment trees are real: they were read from an SAP system. The `SDATA` of
+`pos.idoc`, `billing.idoc`, `address.idoc` and the `inbox/` files is placeholder text, so their
+fields read as nonsense. [Guide 3](03-building-idocs.md) builds IDocs with real values.
+
 ## What an IDoc file is
 
-An IDoc is one business document: a booking, an order, an invoice, a day of POS receipts. In a
-file it is a **control record** (`EDI_DC40`, 524 characters: sender, receiver, IDoc type, message
-type, dates) followed by one **data record** per segment (`EDI_DD40`, 1063 characters). A data
-record is a 63-character header (segment name, number, parent number, level) and the segment's
-payload, `SDATA`: 1000 characters of fixed-width fields.
+An IDoc is one business document: a booking, an order, an invoice, a day of POS receipts. It is
+a **control record** (`EDI_DC40`: sender, receiver, IDoc type, message type, dates) followed by one
+**data record** per segment (`EDI_DD40`). A data record is a 63-character header (segment name,
+number, parent number, level) and the segment's payload, `SDATA`: 1000 characters of fixed-width
+fields.
+
+SAP counts these widths in characters: 524 for a control record, 1063 for a data record. In the
+classic fixed-width file they are bytes, records back to back. SAP's own file port writes one
+record per line instead, each data record only as long as its segment.
+[Guide 5](05-files-and-formats.md) covers both layouts and Unicode.
 
 ## Read the control record
 

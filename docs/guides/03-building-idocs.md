@@ -8,7 +8,9 @@ Turning business rows into IDocs takes four steps, all SQL and all offline:
    `sap_idoc_encode_data_record`;
 4. a **check** against the type's syntax, then a file: `sap_idoc_validate`, `COPY … (FORMAT sap_idoc)`.
 
-The business rows here are flight bookings:
+The business rows here are flight bookings. When they come from a partner's file, read every column
+as text (`read_csv(…, all_varchar = true)`) and convert deliberately: a customer number or a postal
+code that `read_csv` guesses to be a number loses its leading zeros, and SAP gets a wrong value.
 
 ```sql
 CREATE TABLE bookings AS SELECT * FROM (VALUES
@@ -43,6 +45,13 @@ FROM bookings;
 ```
 
 `document_key` says which IDoc a segment belongs to, and `ord` gives its position in the IDoc.
+`ord` must be unique within an IDoc: when a segment repeats (several passengers, several line
+items), number its rows, e.g. `10 * row_number() OVER (…)`.
+
+Fields that SAP keeps as **text** (`CHAR`), such as the amounts of POS receipts, take whatever text
+you pass. Format numbers yourself (`printf('%.2f', amount)`): a DOUBLE such as `0.1 + 0.2` would be
+written as `0.30000000000000004`. A line break in a text value has no place in an IDoc either: in a
+file with one record per line it would split the record.
 
 ## 2. Numbers from the segment tree
 
@@ -57,13 +66,25 @@ SELECT document_key, segnam, segnum, psgnum, hlevel FROM numbered ORDER BY docum
 ## 3. Records
 
 The control record has 36 fields in a fixed order; `sap_idoc_encode_control` takes them as a list.
-A macro with the fields you set keeps that readable:
+Only a few matter for inbound processing, and a macro with those as parameters keeps the list
+readable. The positions are the columns of `sap_idoc_read_control`, in order:
 
 ```sql
 CREATE MACRO control_record(idoctyp, mestyp, sender, receiver, arckey) AS
-  sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', idoctyp, '', mestyp,
-                           '', '', '', '', '', 'SAPA4H', 'LS', '', sender, '', '',
-                           'SAPA4H', 'LS', '', receiver, '', '', '', '', '', '', '', arckey, '']);
+  sap_idoc_encode_control([
+    'EDI_DC40', '001',            -- TABNAM, MANDT (the client)
+    '', '', '',                   -- DOCNUM (empty: SAP numbers an inbound IDoc), DOCREL, STATUS
+    '2', '', '', '',              -- DIRECT (2 = inbound), OUTMOD, EXPRSS, TEST
+    idoctyp, '', mestyp,          -- IDOCTYP, CIMTYP (an extension), MESTYP
+    '', '', '', '', '',           -- MESCOD, MESFCT, STD, STDVRS, STDMES
+    'SAPA4H', 'LS', '', sender,   -- SNDPOR (sender port), SNDPRT (partner type), SNDPFC, SNDPRN (partner)
+    '', '',                       -- SNDSAD, SNDLAD
+    'SAPA4H', 'LS', '', receiver, -- RCVPOR, RCVPRT, RCVPFC, RCVPRN
+    '', '',                       -- RCVSAD, RCVLAD
+    '', '',                       -- CREDAT (YYYYMMDD), CRETIM (HHMMSS)
+    '', '', '',                   -- REFINT, REFGRP, REFMES
+    arckey, ''                    -- ARCKEY (your key for this IDoc), SERIAL
+  ]);
 
 CREATE TABLE outbound AS
 SELECT booking_id AS document_key, 0 AS record_index, 'C' AS record_type,
@@ -76,7 +97,9 @@ FROM numbered;
 ```
 
 `outbound` has the shape `sap_idoc_read_raw` returns, `document_key, record_index, record_type,
-raw_record`. So every reader, decoder and validator takes it like a file.
+raw_record`. So every reader, decoder and validator takes it like a file. The data records carry
+DOCNUM `0` for the same reason the control record's is empty: SAP assigns the number. `ARCKEY`
+carries your own key instead; [guide 4](04-sending-and-monitoring.md) finds the IDoc in SAP by it.
 
 ## 4. Check, then write
 
@@ -89,7 +112,8 @@ means the IDocs are sound:
 SELECT * FROM sap_idoc_validate('outbound', 'flight.structure.csv', 'flight.dict.csv');
 ```
 
-A second passenger in the same IDoc is something the type doesn't allow:
+A second passenger in the same IDoc is something the type doesn't allow. The validator reports it
+as `too_many`:
 
 ```sql
 CREATE TABLE two_passengers AS
@@ -101,6 +125,9 @@ SELECT 1, 3, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 3, 1, 2,
 SELECT segnam, rule, message FROM sap_idoc_validate('two_passengers', 'flight.structure.csv', 'flight.dict.csv');
 ```
 
+`sap_idoc_validate` checks one file, or one table, at a time: `document_key` restarts in every
+file, so a glob over several files would mix their IDocs.
+
 Finally the file. A file for SAP's inbound file port, as a Unicode SAP reads it, has one record per
 line, each data record as long as its segment, in UTF-8:
 
@@ -109,8 +136,8 @@ COPY (SELECT raw_record FROM outbound ORDER BY document_key, record_index)
   TO 'bookings.idoc' (FORMAT sap_idoc, framing 'lf', dict 'flight.dict.csv');
 ```
 
-Without `framing` and `dict`, COPY writes the classic fixed-width file: 524 and 1063 characters
-per record, no line breaks. That file can only hold single-byte text: a record with an umlaut is
+Without `framing` and `dict`, COPY writes the classic fixed-width file: 524 and 1063 bytes per
+record, no line breaks. That file can only hold single-byte text: a record with an umlaut is
 longer in bytes than in characters, and COPY says so rather than writing a file SAP would misread.
 
 Read it back:

@@ -2,7 +2,7 @@
 -- Live 3: what did SAP make of them? Status, messages, and what SAP stored
 -- ============================================================================
 -- The monitoring half of the job: every IDoc SAP received since the watermark
--- (EDIDC), its status history with SAP's messages (EDIDS) -- 53 posted, 51
+-- (EDIDC), found by its ARCKEY, its status history with SAP's messages (EDIDS) -- 53 posted, 51
 -- failed and why -- and the records SAP stored (EDID4), decoded back to the
 -- fields that were sent. Then the watermark moves on, so the next run sees
 -- only what is new.
@@ -21,7 +21,7 @@ SET VARIABLE since = (SELECT since FROM job.watermark);
 
 CREATE OR REPLACE TABLE arrived AS
 SELECT * FROM sap_idoc_sap_control(sap_idoc_sap_filter(mestyp := 'FLIGHTBOOKING_CREATEFROMDAT',
-                                                       since := getvariable('since'), exclusive := true))
+                                                       since := getvariable('since')))   -- inclusive
 WHERE arckey IN ('AG-1001', 'AG-1002', 'AG-1003');
 
 SELECT docnum, arckey, status, upddat, updtim FROM arrived ORDER BY arckey;
@@ -30,8 +30,10 @@ SELECT docnum, arckey, status, upddat, updtim FROM arrived ORDER BY arckey;
 SET VARIABLE first_doc = (SELECT min(docnum) FROM arrived);
 SET VARIABLE last_doc = (SELECT max(docnum) FROM arrived);
 CREATE OR REPLACE TABLE history AS
-SELECT * FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := getvariable('first_doc'),
-                                                      docnum_to := getvariable('last_doc')));
+SELECT * FROM sap_idoc_sap_status(sap_idoc_sap_filter(mestyp := 'FLIGHTBOOKING_CREATEFROMDAT',
+                                                      docnum_from := getvariable('first_doc'),
+                                                      docnum_to := getvariable('last_doc')))
+WHERE docnum IN (SELECT docnum FROM arrived);
 SELECT docnum, countr, status, message FROM history ORDER BY docnum, countr;
 
 -- what SAP stored, decoded with the same dictionary
@@ -39,8 +41,8 @@ CREATE OR REPLACE TABLE stored AS
 SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := getvariable('first_doc'),
                                                        docnum_to := getvariable('last_doc')));
 
--- the next run starts after this one
-UPDATE job.watermark SET since = (SELECT max(upddat + updtim) FROM arrived);
+-- the next run starts where this one ended -- or where it started, if nothing arrived
+UPDATE job.watermark SET since = coalesce((SELECT max(upddat + updtim) FROM arrived), since);
 
 -- --- checks --------------------------------------------------------------------
 SELECT CASE WHEN (SELECT string_agg(arckey || '=' || status, ' ' ORDER BY arckey) FROM arrived)

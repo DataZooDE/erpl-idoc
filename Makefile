@@ -68,6 +68,7 @@ examples: debug
 	scripts/run_examples.sh
 
 examples_live: debug
+	rm -f examples/live/out_job_state.duckdb   # a fresh job: no unit IDs or watermark from an earlier run
 	bash test/e2e/setup_a4h_idoc.sh >/dev/null
 	scripts/run_examples.sh --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
 

@@ -2,7 +2,7 @@
 
 Interfaces keep every file they exchanged, and support gets asked which IDocs came in, from
 whom, and where a particular document is. `archive_search.sql` reads a mixed archive in one go:
-SAP file ports in fixed width, a Unicode port's UTF-8 lines and a POS system's receipts.
+fixed-width files, a Unicode file port's UTF-8 lines and a POS system's receipts.
 
 - Every flat-file reader takes a path, a glob, or a `LIST` of globs, and detects each file's
   framing.

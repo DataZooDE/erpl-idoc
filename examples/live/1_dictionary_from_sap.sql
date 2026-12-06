@@ -21,20 +21,27 @@ SELECT repeat('  ', hlevel - 1) || segnam AS segment, mandatory, occmin, occmax
 FROM 'examples/live/out_flight.structure.parquet' ORDER BY nr;
 
 -- --- checks --------------------------------------------------------------------
--- what SAP says today equals the files the offline examples use
-SELECT CASE WHEN (SELECT count(*) FROM (
-                    SELECT segnam, field_name, "offset", length, datatype FROM 'examples/live/out_flight.dict.parquet'
-                    EXCEPT
-                    SELECT segnam, field_name, "offset", length, datatype FROM 'test/fixtures/flight_dict.csv')) = 0
-            THEN 'PASS the dictionary from SAP equals test/fixtures/flight_dict.csv'
+-- what SAP says today equals the files the offline examples use -- in both directions, so a
+-- field or segment missing on either side fails the check
+CREATE OR REPLACE MACRO sym_diff(a, b) AS TABLE
+  (FROM query_table(a) EXCEPT ALL FROM query_table(b)) UNION ALL (FROM query_table(b) EXCEPT ALL FROM query_table(a));
+
+CREATE OR REPLACE TABLE dict_sap AS
+SELECT segnam, field_name, "offset", length, datatype, decimals, mandatory FROM 'examples/live/out_flight.dict.parquet';
+CREATE OR REPLACE TABLE dict_file AS
+SELECT segnam, field_name, "offset", length, datatype, decimals, mandatory FROM 'test/fixtures/flight_dict.csv';
+CREATE OR REPLACE TABLE tree_sap AS
+SELECT segnam, coalesce(parseg, '') AS parseg, hlevel, occmin, occmax, mandatory
+FROM 'examples/live/out_flight.structure.parquet';
+CREATE OR REPLACE TABLE tree_file AS
+SELECT segnam, coalesce(parseg, '') AS parseg, hlevel, occmin, occmax, mandatory   -- CSV reads '' as NULL
+FROM 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv';
+
+SELECT CASE WHEN (SELECT count(*) FROM sym_diff('dict_sap', 'dict_file')) = 0
+            THEN 'PASS the dictionary from SAP equals test/fixtures/flight_dict.csv, decimals and mandatory included'
             ELSE error('FAIL dictionary drift') END AS check_dictionary;
 
-SELECT CASE WHEN (SELECT count(*) FROM (
-                    SELECT segnam, coalesce(parseg, '') AS parseg, hlevel, occmin, occmax, mandatory
-                    FROM 'examples/live/out_flight.structure.parquet'
-                    EXCEPT
-                    SELECT segnam, coalesce(parseg, ''), hlevel, occmin, occmax, mandatory   -- CSV reads '' as NULL
-                    FROM 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv')) = 0
+SELECT CASE WHEN (SELECT count(*) FROM sym_diff('tree_sap', 'tree_file')) = 0
             THEN 'PASS the segment tree from SAP equals the persisted one'
             ELSE error('FAIL structure drift') END AS check_structure;
 
