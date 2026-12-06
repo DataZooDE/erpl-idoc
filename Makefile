@@ -59,6 +59,25 @@ core_tests:
 e2e: debug
 	@for s in test/e2e/m*.sh; do echo "== $$s =="; bash "$$s" || exit 1; done
 
+# Documentation that runs: every example checks itself (PASS lines; the first FAIL stops it),
+# every ```sql block in README.md, docs/ and the example READMEs runs against the build, and
+# every sap_idoc_* name they mention must exist. Offline by default; the _live variants also
+# need erpl_rfc and the a4h trial (they set up and remove the flight they book on).
+.PHONY: examples examples_live check_docs check_docs_live
+examples: debug
+	scripts/run_examples.sh
+
+examples_live: debug
+	bash test/e2e/setup_a4h_idoc.sh >/dev/null
+	scripts/run_examples.sh --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
+
+check_docs: debug
+	python3 scripts/check_doc_snippets.py
+
+check_docs_live: debug
+	bash test/e2e/setup_a4h_idoc.sh >/dev/null
+	python3 scripts/check_doc_snippets.py --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
+
 # The Definition of Done for the IDoc send/receive issues: one realistic integration
 # run per backend x unit type. Needs test/e2e/setup_a4h_idoc.sh run once on a4h.
 .PHONY: e2e_dod
