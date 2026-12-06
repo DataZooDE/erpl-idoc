@@ -22,7 +22,7 @@ echo "PRAGMA sap_rfc_ping;" | sql | grep -q PONG || e2e_skip "A4H not reachable"
 D=test/fixtures/flight_ext_dict.csv
 S=test/fixtures/flight_ext.structure.csv
 
-# --- two bookings and one IDoc without its mandatory booking segment ----------------
+# --- two bookings, and one IDoc with two passengers where the type allows one -------
 sql >/dev/null <<SQL
 CREATE MACRO ctl(k) AS sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '',
   'FLIGHTBOOKING_CREATEFROMDAT01', 'ZFLBOOK01X', 'FLIGHTBOOKING_CREATEFROMDAT', '', '', '', '', '', 'SAPA4H', 'LS', '',
@@ -34,12 +34,16 @@ CREATE TABLE outbound AS
       sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
         customerid: 42, class: 'Y', agencynum: 55, passname: '$RUN-' || k || CASE WHEN k = 2 THEN ' Müß' ELSE '' END,
         passform: CASE WHEN k = 2 THEN 'Frau' ELSE '' END}, '$D'))
-  FROM range(1, 3) t(k);
+  FROM range(1, 3) t(k)
+  UNION ALL SELECT 3, n, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, n, 1, 2,
+      sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+        customerid: 42, class: 'Y', agencynum: 55, passname: '$RUN-3-' || n}, '$D'))
+  FROM range(2, 4) t(n);
 CREATE TABLE sendable AS SELECT * FROM outbound WHERE document_key NOT IN
   (SELECT document_key FROM sap_idoc_validate('outbound', '$S', '$D') WHERE severity = 'error');
 SQL
 STOPPED=$(echo "SELECT string_agg(DISTINCT document_key || ':' || rule, ' ') FROM sap_idoc_validate('outbound', '$S', '$D');" | sql)
-e2e_assert_eq "validation stops the IDoc without its booking segment" "3:mandatory_missing" "$STOPPED"
+e2e_assert_eq "validation stops the IDoc with two passengers" "3:too_many" "$STOPPED"
 
 # --- send, do not confirm; resend with the TIDs; then confirm --------------------------
 OUT=$(sql <<SQL

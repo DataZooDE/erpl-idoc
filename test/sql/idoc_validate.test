@@ -72,13 +72,62 @@ SELECT segnam, rule FROM check_rules('r_occmax');
 ----
 Z1ERPLBOOKX	too_many
 
+# --- groups repeat as SAP's syntax says: WPUBON01, POS receipts -----------------------
+# A receipt (group E1WPB01) carries up to 500 line items (group E1WPB02, each with its mandatory
+# condition E1WPB03) and must carry a payment (E1WPB06). The head of a group is once per group,
+# so neither several items nor several receipts are "too many".
 statement ok
-CREATE TABLE r_mandatory AS SELECT * FROM good WHERE record_index IN (0, 1);
+CREATE MACRO receipt(items, payment) AS TABLE
+  SELECT 1 AS document_key, 1 AS ord, 'E1WPB01' AS segnam
+  UNION ALL SELECT 1, 2 * i, 'E1WPB02' FROM range(1, items + 1) t(i)
+  UNION ALL SELECT 1, 2 * i + 1, 'E1WPB03' FROM range(1, items + 1) t(i)
+  UNION ALL SELECT 1, 100000, 'E1WPB06' WHERE payment;
+
+statement ok
+CREATE MACRO pos_control() AS TABLE
+  SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
+         sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'WPUBON01', '', 'WPUBON']) AS raw_record;
+
+statement ok
+CREATE MACRO pos_rules(t) AS TABLE
+  SELECT segnam, rule FROM sap_idoc_validate(t, 'test/fixtures/idocs/WPUBON01.structure.csv',
+                                             'test/fixtures/idocs/WPUBON01.dict.csv');
+
+loop n 0 4
+
+statement ok
+CREATE OR REPLACE TABLE segs AS
+  SELECT * FROM receipt([3, 500, 501, 2][${n} + 1], [true, true, true, false][${n} + 1]);
+
+statement ok
+CREATE OR REPLACE TABLE pos_${n} AS
+  SELECT * FROM pos_control()
+  UNION ALL
+  SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, '')
+  FROM sap_idoc_number('segs', 'test/fixtures/idocs/WPUBON01.structure.csv');
+
+endloop
+
+# three line items, and the 500 the type allows, are sound
+query I
+SELECT count(*) FROM pos_rules('pos_0');
+----
+0
+
+query I
+SELECT count(*) FROM pos_rules('pos_1');
+----
+0
 
 query TT
-SELECT segnam, rule FROM check_rules('r_mandatory');
+SELECT DISTINCT segnam, rule FROM pos_rules('pos_2');
 ----
-E1BPSBONEW	mandatory_missing
+E1WPB02	too_many
+
+query TT
+SELECT segnam, rule FROM pos_rules('pos_3');
+----
+E1WPB06	mandatory_missing
 
 statement ok
 CREATE TABLE r_segnum AS SELECT * FROM good WHERE record_index <> 3 UNION ALL

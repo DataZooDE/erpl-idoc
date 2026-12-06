@@ -6,11 +6,12 @@
 require erpl_idoc
 
 # --- the persisted structure of FLIGHTBOOKING_CREATEFROMDAT01 + ZFLBOOK01X (from A4H) ---
+# Mandatory as SAP's EDISYN says: a group's head by its group flag, and none of these is.
 query TTIIT
 SELECT segnam, coalesce(parseg, '-'), hlevel, nr, mandatory::VARCHAR FROM 'test/fixtures/flight_ext.structure.csv' ORDER BY nr;
 ----
-E1SBO_CRE	-	1	1	true
-E1BPSBONEW	E1SBO_CRE	2	2	true
+E1SBO_CRE	-	1	1	false
+E1BPSBONEW	E1SBO_CRE	2	2	false
 Z1ERPLBOOKX	E1BPSBONEW	3	3	false
 E1BPPAREX	E1SBO_CRE	2	4	false
 E1IDOCENHANCEMENT	-	1	5	false
