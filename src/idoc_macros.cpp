@@ -4,6 +4,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 
 #include "idoc_functions.hpp"
+#include "idoc_doc.hpp"
 #include "duckdb_compat.hpp"
 
 namespace duckdb {
@@ -67,17 +68,6 @@ static const IdocScalarMacro IDOC_SCALAR_MACROS[] = {
     // source with an unknown extension, or a glob, is an IDoc file), anything else is a table or
     // view name. query_table() cannot be used: it parses a path with a dot in a directory name
     // as catalog.schema.table.
-    {"erpl_idoc_source_sql",
-     "(src, records := false) AS 'SELECT * FROM ' || CASE "
-     "WHEN lower(src) LIKE '%.csv' OR lower(src) LIKE '%.csv.gz' OR lower(src) LIKE '%.tsv' "
-     "  THEN 'read_csv_auto(''' || replace(src, '''', '''''') || ''')' "
-     "WHEN lower(src) LIKE '%.parquet' THEN 'read_parquet(''' || replace(src, '''', '''''') || ''')' "
-     "WHEN lower(src) LIKE '%.json' THEN 'read_json_auto(''' || replace(src, '''', '''''') || ''')' "
-     "WHEN records AND (contains(src, '/') OR contains(src, '*') OR lower(src) LIKE '%.idoc' "
-     "                  OR lower(src) LIKE '%.txt' OR lower(src) LIKE '%.dat') "
-     "  THEN 'sap_idoc_read_raw(''' || replace(src, '''', '''''') || ''')' "
-     "WHEN contains(src, '/') THEN 'read_csv_auto(''' || replace(src, '''', '''''') || ''')' "
-     "ELSE src END"},
     {nullptr, nullptr}};
 
 static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
@@ -200,37 +190,57 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_validate",
      {"rel", "structure", "dict", nullptr},
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     "WITH recs AS ( "
-     "  SELECT document_key, record_index, record_type, raw_record "
-     "  FROM query(erpl_idoc_source_sql(rel, true))), "
-     "ctl AS ( "
+     // document_key restarts in every file (#58): internally an IDoc is numbered by (filename,
+     // document_key), and the findings are mapped back to both at the end.
+     "WITH src AS ( "
+     "  SELECT * FROM query(erpl_idoc_source_sql(rel, true, true)) "
+     "  UNION ALL BY NAME SELECT NULL::VARCHAR AS filename WHERE false), "
+     "recs AS MATERIALIZED ( "
+     "  SELECT dense_rank() OVER (ORDER BY filename NULLS FIRST, document_key) AS document_key, "
+     "         filename AS __file, document_key AS __key, record_index, record_type, raw_record "
+     "  FROM src), "
+     "keys AS MATERIALIZED (SELECT DISTINCT document_key, __file, __key FROM recs), "
+     "ctl AS MATERIALIZED ( "
      "  SELECT document_key, f.mandt, f.docnum, f.idoctyp, f.cimtyp "
      "  FROM (SELECT document_key, sap_idoc_control_fields(raw_record, encoding) AS f "
      "        FROM recs WHERE record_type IN ('C', 'control'))), "
-     "dat AS ( "
+     "dat AS MATERIALIZED ( "
      "  SELECT document_key, record_index, f.segnam, f.mandt, f.docnum, f.sdata, "
      "         TRY_CAST(trim(f.segnum) AS INTEGER) AS segnum, TRY_CAST(trim(f.psgnum) AS INTEGER) AS psgnum, "
      "         TRY_CAST(trim(f.hlevel) AS INTEGER) AS hlevel, "
      "         row_number() OVER (PARTITION BY document_key ORDER BY record_index) AS pos "
      "  FROM (SELECT document_key, record_index, sap_idoc_data_fields(raw_record, encoding) AS f "
      "        FROM recs WHERE record_type IN ('D', 'data'))), "
-     "st AS ( "
+     "st AS MATERIALIZED ( "
      "  SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
      "         CAST(mandatory AS BOOLEAN) AS mandatory, CAST(occmin AS BIGINT) AS occmin, "
      "         CAST(occmax AS BIGINT) AS occmax, coalesce(idoctyp, '') AS idoctyp, coalesce(cimtyp, '') AS cimtyp "
      "  FROM query(erpl_idoc_source_sql(structure, false))), "
      "types AS (SELECT DISTINCT idoctyp, cimtyp FROM st), "
-     "dict AS ( "
+     "dict AS MATERIALIZED ( "
      "  SELECT d.segnam, d.field_name, CAST(d.\"offset\" AS INTEGER) AS off, CAST(d.length AS INTEGER) AS len, "
      "         upper(coalesce(d.datatype, '')) AS datatype, TRY_CAST(d.decimals AS INTEGER) AS decimals "
      "  FROM (SELECT * FROM query(erpl_idoc_source_sql(dict, false)) UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d), "
-     "docs AS (SELECT DISTINCT document_key FROM recs), "
-     "j AS (SELECT dat.*, st.parseg, st.hlevel AS st_hlevel, st.occmax, st.segnam IS NOT NULL AS known "
+     "docs AS MATERIALIZED (SELECT DISTINCT document_key FROM recs), "
+     "j AS MATERIALIZED (SELECT dat.*, st.parseg, st.hlevel AS st_hlevel, st.occmax, st.segnam IS NOT NULL AS known "
      "      FROM dat LEFT JOIN st USING (segnam)), "
-     "vals AS ( "
+     "vals AS MATERIALIZED ( "
      "  SELECT j.document_key, j.segnum, j.segnam, d.field_name, d.datatype, d.decimals, "
      "         trim(substr(j.sdata, d.off + 1, d.len)) AS v "
      "  FROM j JOIN dict d USING (segnam)), "
+     "child_n AS MATERIALIZED ( "
+     "  SELECT document_key, segnam, psgnum, count(*) AS n FROM dat WHERE psgnum IS NOT NULL GROUP BY ALL "
+     "  UNION ALL SELECT document_key, segnam, -1, count(*) FROM dat GROUP BY ALL), "
+     // #68: the stretches of SDATA no field covers, per segment -- a few per segment, instead of
+     // testing all 1000 positions of every record. A segment without fields is one gap.
+     "gaps AS MATERIALIZED ( "
+     "  SELECT segnam, prev_end AS g_off, off - prev_end AS g_len "
+     "  FROM (SELECT segnam, off, coalesce(max(off + len) OVER (PARTITION BY segnam ORDER BY off, len "
+     "                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prev_end FROM dict) "
+     "  WHERE off > prev_end "
+     "  UNION ALL SELECT segnam, max(off + len), 1000 - max(off + len) FROM dict GROUP BY segnam "
+     "            HAVING max(off + len) < 1000 "
+     "  UNION ALL SELECT segnam, 0, 1000 FROM st WHERE segnam NOT IN (SELECT segnam FROM dict)), "
      "problems AS ( "
      "  SELECT document_key, segnum, segnam, NULL AS field_name, 'unknown_segment' AS rule, "
      "         'segment ' || segnam || ' is not in the structure' AS message "
@@ -252,14 +262,17 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "         count(*) || ' x ' || segnam || ' under one parent, at most ' || any_value(occmax) "
      "  FROM j WHERE known GROUP BY document_key, psgnum, segnam HAVING count(*) > any_value(occmax) "
      "  UNION ALL "
+     // #68: counted once, not by a correlated subquery per segment instance; psgnum -1 counts
+     // a top-level segment anywhere in its IDoc
      "  SELECT inst.document_key, NULL, ch.segnam, NULL, 'mandatory_missing', "
      "         'mandatory segment ' || ch.segnam || ' is missing' || "
      "         CASE WHEN ch.parseg = '' THEN '' ELSE ' under ' || ch.parseg || ' #' || inst.segnum END "
      "  FROM (SELECT document_key, segnam, segnum FROM dat "
      "        UNION ALL SELECT document_key, '', 0 FROM docs) inst "
      "  JOIN st ch ON ch.parseg = inst.segnam AND ch.mandatory "
-     "  WHERE (SELECT count(*) FROM dat k WHERE k.document_key = inst.document_key AND k.segnam = ch.segnam "
-     "           AND (ch.parseg = '' OR k.psgnum = inst.segnum)) < greatest(ch.occmin, 1) "
+     "  LEFT JOIN child_n cn ON cn.document_key = inst.document_key AND cn.segnam = ch.segnam "
+     "                      AND cn.psgnum = CASE WHEN ch.parseg = '' THEN -1 ELSE inst.segnum END "
+     "  WHERE coalesce(cn.n, 0) < greatest(ch.occmin, 1) "
      "  UNION ALL "
      "  SELECT document_key, segnum, segnam, NULL, 'segnum_not_canonical', "
      "         'SEGNUM ' || coalesce(segnum::VARCHAR, '?') || ' at position ' || pos "
@@ -302,14 +315,17 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "    AND (NOT regexp_full_match(v, '[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)-?') "
      "         OR (decimals IS NOT NULL AND length(regexp_extract(v, '\\.([0-9]*)', 1)) > decimals)) "
      "  UNION ALL "
-     "  SELECT j.document_key, j.segnum, j.segnam, NULL, 'data_outside_fields', "
-     "         'non-blank characters at SDATA position ' || min(p.i) || ' outside every field' "
-     "  FROM j, range(1, 1001) p(i) "
-     "  WHERE j.known AND substr(j.sdata, p.i, 1) NOT IN (' ', '') "
-     "    AND NOT EXISTS (SELECT 1 FROM dict d WHERE d.segnam = j.segnam AND p.i > d.off AND p.i <= d.off + d.len) "
-     "  GROUP BY j.document_key, j.segnum, j.segnam) "
-     "SELECT document_key, segnum, segnam, field_name, rule, 'error' AS severity, message "
-     "FROM problems ORDER BY document_key, segnum NULLS FIRST, rule "},
+     "  SELECT document_key, segnum, segnam, NULL, 'data_outside_fields', "
+     "         'non-blank characters at SDATA position ' || min(g_off + length(x) - length(ltrim(x, ' ')) + 1) "
+     "         || ' outside every field' "
+     "  FROM (SELECT j.document_key, j.segnum, j.segnam, g.g_off, substr(j.sdata, g.g_off + 1, g.g_len) AS x "
+     "        FROM j JOIN gaps g USING (segnam) WHERE j.known) "
+     "  WHERE ltrim(x, ' ') <> '' "
+     "  GROUP BY document_key, segnum, segnam) "
+     "SELECT k.__file AS filename, k.__key AS document_key, p.segnum, p.segnam, p.field_name, p.rule, "
+     "       'error' AS severity, p.message "
+     "FROM problems p JOIN keys k USING (document_key) "
+     "ORDER BY k.__file NULLS FIRST, k.__key, p.segnum NULLS FIRST, p.rule "},
     // #41: EDIDC, one row per IDoc.
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_control",
@@ -427,7 +443,100 @@ FunctionDescription MacroDoc(string description, vector<string> examples) {
 
 } // namespace
 
+// erpl_idoc_source_sql(src [, records [, filename]]): the SQL that reads a relation argument of
+// the erpl_idoc macros. A file goes to its reader by extension; with records an IDoc file, a glob
+// or a LIST of them goes to sap_idoc_read_raw (with filename, its filename column too, #58);
+// anything else is a table or view name. C++ rather than a macro: a macro binds every CASE branch,
+// so a LIST argument failed in lower(VARCHAR[]).
+namespace {
+
+std::string SqlQuote(const std::string &s) {
+	std::string out = "'";
+	for (char c : s) {
+		out += c;
+		if (c == '\'') {
+			out += '\'';
+		}
+	}
+	return out + "'";
+}
+
+bool EndsWithCI(const std::string &s, const char *suffix) {
+	auto n = strlen(suffix);
+	return s.size() >= n && StringUtil::CIEquals(s.substr(s.size() - n), suffix);
+}
+
+std::string SourceSql(const Value &src, bool records, bool filename) {
+	const std::string raw_opts = filename ? ", filename := true)" : ")";
+	if (src.type().id() == LogicalTypeId::LIST) {
+		if (!records) {
+			throw InvalidInputException("erpl_idoc: a LIST of paths is only for IDoc files; give one file "
+			                            "or table here");
+		}
+		std::string list = "[";
+		for (auto &c : ListValue::GetChildren(src)) {
+			if (c.IsNull()) {
+				throw InvalidInputException("erpl_idoc: the LIST of paths holds a NULL");
+			}
+			list += (list.size() > 1 ? ", " : "") + SqlQuote(c.ToString());
+		}
+		return "SELECT * FROM sap_idoc_read_raw(" + list + "]" + raw_opts;
+	}
+	auto s = src.ToString();
+	auto q = SqlQuote(s);
+	if (EndsWithCI(s, ".csv") || EndsWithCI(s, ".csv.gz") || EndsWithCI(s, ".tsv")) {
+		return "SELECT * FROM read_csv_auto(" + q + ")";
+	}
+	if (EndsWithCI(s, ".parquet")) {
+		return "SELECT * FROM read_parquet(" + q + ")";
+	}
+	if (EndsWithCI(s, ".json")) {
+		return "SELECT * FROM read_json_auto(" + q + ")";
+	}
+	if (records && (s.find('/') != std::string::npos || s.find('*') != std::string::npos || EndsWithCI(s, ".idoc") ||
+	                EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat"))) {
+		return "SELECT * FROM sap_idoc_read_raw(" + q + raw_opts;
+	}
+	if (s.find('/') != std::string::npos) {
+		return "SELECT * FROM read_csv_auto(" + q + ")";
+	}
+	return "SELECT * FROM " + s;
+}
+
+void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	for (idx_t row = 0; row < args.size(); row++) {
+		auto src = args.data[0].GetValue(row);
+		if (src.IsNull()) {
+			result.SetValue(row, Value());
+			continue;
+		}
+		bool records = args.ColumnCount() > 1 && !args.data[1].GetValue(row).IsNull() &&
+		               BooleanValue::Get(args.data[1].GetValue(row));
+		bool filename = args.ColumnCount() > 2 && !args.data[2].GetValue(row).IsNull() &&
+		                BooleanValue::Get(args.data[2].GetValue(row));
+		result.SetValue(row, Value(SourceSql(src, records, filename)));
+	}
+	if (args.size() == 1) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+} // namespace
+
 void RegisterIdocMacros(ExtensionLoader &loader) {
+	RegisterDocScalarFunctionSet(
+	    loader, "erpl_idoc_source_sql",
+	    {ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY}, LogicalType::VARCHAR, SourceSqlFun),
+	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN}, LogicalType::VARCHAR,
+	                    SourceSqlFun),
+	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN, LogicalType::BOOLEAN},
+	                    LogicalType::VARCHAR, SourceSqlFun)},
+	    "The SQL that reads a relation argument of the erpl_idoc macros: a file goes to its reader by "
+	    "extension (with records an IDoc file, a glob or a LIST of them goes to sap_idoc_read_raw, with "
+	    "filename its filename column too), anything else is taken as a table or view name. Used "
+	    "internally; exposed so the resolution can be inspected.",
+	    {"SELECT erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"}, {"src", "records", "filename"});
+
 	// Descriptions restate the header comment above, which is where the two-macro
 	// split is explained.
 	const char *scalar_docs[] = {
@@ -438,13 +547,9 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Build the one constant filter the SAP-side readers (sap_idoc_sap_control / _status / _records) take: "
 	    "mestyp, since (a TIMESTAMP watermark on EDIDC's upddat + updtim; inclusive unless exclusive := true), "
 	    "docnum_from / docnum_to. Give literals: the readers pass the WHERE clauses it builds to SAP at bind "
-	    "time.",
-	    "The SQL that reads a relation argument of the erpl_idoc macros: a file goes to its reader by "
-	    "extension (with records := true an IDoc file goes to sap_idoc_read_raw), anything else is taken "
-	    "as a table or view name. Used internally; exposed so the resolution can be inspected."};
+	    "time."};
 	const char *scalar_examples[] = {"sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01')",
-	                                 "sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP '2026-12-01 00:00:00')",
-	                                 "erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"};
+	                                 "sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP '2026-12-01 00:00:00')"};
 	for (idx_t i = 0; IDOC_SCALAR_MACROS[i].name != nullptr; i++) {
 		auto info = duckdb_compat::ScalarMacroInfo(DEFAULT_SCHEMA, IDOC_SCALAR_MACROS[i].name,
 		                                           IDOC_SCALAR_MACROS[i].definition);

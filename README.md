@@ -247,9 +247,10 @@ step.
 SELECT segnam, rule, message FROM sap_idoc_validate('flight.idoc', 'flight.structure.csv', 'flight.dict.csv');
 ```
 
-`sap_idoc_validate(rel, structure, dict)` takes an IDoc file or a table of records. It returns one
-row per problem (`document_key, segnum, segnam, field_name, rule, severity, message`); no rows
-means sound.
+`sap_idoc_validate(rel, structure, dict)` takes an IDoc file, a glob, a LIST of paths, or a table of
+records. It returns one row per problem (`filename, document_key, segnum, segnam, field_name, rule,
+severity, message`); no rows means sound. `document_key` restarts in every file, so an IDoc is
+`(filename, document_key)`; `filename` is NULL for a table without a `filename` column.
 - Structure rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
   `mandatory_missing` (per parent instance), `segnum_not_canonical`.
 - Envelope rules: `docnum_mismatch`, `mandt_mismatch`, `idoctyp_mismatch`, `cimtyp_mismatch`,
@@ -260,9 +261,6 @@ means sound.
 Occurrences and mandatory segments are SAP's own: a group of segments repeats as often as SAP's
 definition of the group allows (`GRP_OCCMAX` in `IDOCTYPE_READ_COMPLETE`). Business rules ("does the
 flight exist?") are SQL joins of your own.
-
-`sap_idoc_validate` checks one file, or one table of records, at a time. `document_key` restarts
-in every file, so don't pass a glob over several files.
 
 ### Converting (flat ⇄ XML)
 
