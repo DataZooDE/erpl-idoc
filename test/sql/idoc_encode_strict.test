@@ -63,7 +63,7 @@ SELECT sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 
 SNDPRN
 
 statement error
-SELECT sap_idoc_encode_control(list_transform(range(37), x -> ''));
+SELECT sap_idoc_encode_control(string_split(repeat(',', 36), ','));   -- 37 empty values
 ----
 36
 
