@@ -266,7 +266,14 @@ inline bool IdocPeek(ClientContext &context, IdocGlobalState &g, IdocLocalState 
 				l.pending = l.xml_parsed.records[l.xml_cursor++];
 			}
 		} else {
-			got = l.streamer->Next(l.pending);
+			// #66: a framing error names its file -- among a glob of files nobody could tell which
+			try {
+				got = l.streamer->Next(l.pending);
+			} catch (Exception &) {
+				throw;
+			} catch (std::exception &e) {
+				throw InvalidInputException("%s: %s", l.current_file, e.what());
+			}
 		}
 		if (got) {
 			l.has_pending = true;

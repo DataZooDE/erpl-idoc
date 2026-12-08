@@ -1,0 +1,81 @@
+# name: test/sql/idoc_damaged_files.test
+# description: damaged or unusual files (#66): a UTF-8 BOM is skipped, blank lines are skipped,
+#              a misaligned fixed-width file stops at the damage instead of yielding garbage, and
+#              framing errors name the file
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE good AS
+SELECT 0 AS record_index, sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                                   mestyp: 'FLIGHTBOOKING_CREATEFROMDAT'}) AS r
+UNION ALL SELECT 1, sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
+UNION ALL SELECT 2, sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2, 'LH 0400');
+
+# --- a UTF-8 byte order mark, as Windows editors write one ---------------------------------------
+statement ok
+COPY (SELECT CASE WHEN record_index = 0 THEN '\xEF\xBB\xBF'::BLOB || r ELSE r END FROM good ORDER BY record_index)
+  TO '__TEST_DIR__/v66_bom_lf.idoc' (FORMAT sap_idoc, framing 'lf', validate false);
+
+query IT
+SELECT count(*), string_agg(record_type, '' ORDER BY record_index) FROM sap_idoc_read_raw('__TEST_DIR__/v66_bom_lf.idoc');
+----
+3	CDD
+
+# (the BOM is skipped before the framing is detected, so the same holds for fixed-width files)
+
+# ... also with the framing given
+query I
+SELECT count(*) FROM sap_idoc_read_raw('__TEST_DIR__/v66_bom_lf.idoc', framing := 'lf');
+----
+3
+
+# --- blank lines in a line-framed file are skipped --------------------------------------------------
+statement ok
+COPY (SELECT r FROM (SELECT record_index * 2 AS o, r FROM good UNION ALL SELECT 3, ''::BLOB UNION ALL SELECT 5, ''::BLOB)
+      ORDER BY o)
+  TO '__TEST_DIR__/v66_blank.idoc' (FORMAT sap_idoc, framing 'lf', validate false);
+
+query IT
+SELECT count(*), string_agg(record_type, '' ORDER BY record_index) FROM sap_idoc_read_raw('__TEST_DIR__/v66_blank.idoc');
+----
+3	CDD
+
+# --- a fixed-width file with one byte missing in the middle -----------------------------------------
+statement ok
+COPY (SELECT CASE WHEN record_index = 1 THEN r[2:] ELSE r END FROM
+        (SELECT * FROM good UNION ALL SELECT 3, sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 3, 1, 2, 'LH 0401'))
+      ORDER BY record_index)
+  TO '__TEST_DIR__/v66_misaligned.idoc' (FORMAT sap_idoc, validate false);
+
+# strict: an error naming the file and where the damage is
+statement error
+SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/v66_misaligned.idoc');
+----
+v66_misaligned.idoc
+
+# lenient: the records before the damage, no garbage segment names
+query IT
+SELECT count(*), string_agg(DISTINCT record_type, '') FROM sap_idoc_read_raw('__TEST_DIR__/v66_misaligned.idoc', lenient := true);
+----
+1	C
+
+# --- a truncated fixed-width file: the error names the file -------------------------------------------
+statement ok
+COPY (SELECT CASE WHEN record_index = 2 THEN r[:500] ELSE r END FROM good ORDER BY record_index)
+  TO '__TEST_DIR__/v66_truncated.idoc' (FORMAT sap_idoc, validate false);
+
+statement error
+SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/v66_truncated.idoc');
+----
+v66_truncated.idoc
+
+# ... and among several files, it is the damaged one that is named
+statement ok
+COPY (SELECT r FROM good ORDER BY record_index) TO '__TEST_DIR__/v66_ok.idoc' (FORMAT sap_idoc);
+
+statement error
+SELECT count(*) FROM sap_idoc_read_raw(['__TEST_DIR__/v66_ok.idoc', '__TEST_DIR__/v66_truncated.idoc']);
+----
+v66_truncated.idoc

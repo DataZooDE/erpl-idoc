@@ -171,6 +171,8 @@ private:
 	bool framing_known_ = false;
 	bool lenient_ = false;
 	bool eof_ = false;
+	bool bom_checked_ = false;         // a leading UTF-8 BOM is skipped (#66)
+	size_t offset_ = 0;                // bytes consumed, for error messages
 	int64_t document_key_ = 0;
 	int64_t record_index_ = 0;
 	size_t high_water_ = 0;
