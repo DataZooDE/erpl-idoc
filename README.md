@@ -251,6 +251,9 @@ SELECT segnam, rule, message FROM sap_idoc_validate('flight.idoc', 'flight.struc
 records. It returns one row per problem (`filename, document_key, segnum, segnam, field_name, rule,
 severity, message`); no rows means sound. `document_key` restarts in every file, so an IDoc is
 `(filename, document_key)`; `filename` is NULL for a table without a `filename` column.
+Files are validated one IDoc at a time, so memory stays flat at any volume: a million IDocs in
+500,000 files take ~0.3 GB ([bench](bench/README.md)). A table of records is grouped per IDoc
+first, which holds the table's records once more.
 - Structure rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
   `mandatory_missing` (per parent instance), `segnum_not_canonical`.
 - Envelope rules: `docnum_mismatch`, `mandt_mismatch`, `idoctyp_mismatch`, `cimtyp_mismatch`,

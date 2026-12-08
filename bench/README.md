@@ -47,11 +47,11 @@ Release build, 32-core machine, `threads=16`.
 | Step | Baseline (main 05abaef, 2026-12-08) | After |
 |---|---|---|
 | S1/build | 62.5 s, **14.5 GB** | |
-| S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | |
+| S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | **4.9 s, 319 MB** (streaming validate, phase 1) |
 | S1/report | 17.8 s, 3.1 GB | |
 | S2/inventory | 2.9 s, 0.7 GB | |
 | S2/search | 0.5 s, 0.2 GB | |
-| S2/validate | fails: no `filename` column before #71 | |
+| S2/validate | fails: no `filename` column before #71; after #71 killed past 24 GB | **23.5 s, 315 MB** (phase 1) |
 | S3/read | 3.3 s (225 MB/s), 84 MB | |
 | S3/typed_parquet | 20.6 s, 0.3 GB | |
 | S3/decode_json | 107.9 s, 0.5 GB | |

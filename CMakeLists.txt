@@ -54,6 +54,7 @@ set(EXTENSION_SOURCES
     src/idoc_decode.cpp
     src/idoc_copy.cpp
     src/idoc_macros.cpp
+    src/idoc_validate.cpp
     src/idoc_dict.cpp
     src/idoc_xml_funcs.cpp
 )
