@@ -309,6 +309,7 @@ size_t IdocXmlStreamer::ElementEnd(size_t at) {
 void IdocXmlStreamer::Compact() {
 	if (pos_ > (1 << 16)) {
 		buf_.erase(0, pos_);
+		dropped_ += pos_;
 		pos_ = 0;
 	}
 }
@@ -325,7 +326,7 @@ bool IdocXmlStreamer::Next(XmlIdoc &out) {
 		if (!root_open_) {
 			for (size_t k = pos_; k < text_end; k++) {
 				unsigned char c = static_cast<unsigned char>(buf_[k]);
-				if (!std::isspace(c) && !(k < 3 && (c == 0xEF || c == 0xBB || c == 0xBF))) {
+				if (!std::isspace(c) && !(dropped_ + k < 3 && (c == 0xEF || c == 0xBB || c == 0xBF))) {
 					throw Malformed(root_seen_ ? "text after the root element" : "text outside the root element");
 				}
 			}

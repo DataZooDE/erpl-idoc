@@ -59,6 +59,7 @@ private:
 	ByteSource src_;
 	std::string buf_;
 	size_t pos_ = 0;
+	size_t dropped_ = 0; // bytes Compact() dropped: a BOM is only allowed at the file's start
 	bool eof_ = false;
 	size_t high_water_ = 0;
 	bool root_open_ = false; // inside the root element that wraps the IDOCs
