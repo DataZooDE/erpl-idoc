@@ -232,11 +232,19 @@ default) checks each record's **width**, nothing more. Check IDocs with `sap_ido
 writing them. A NULL record is always an error, never skipped, and so is a line break inside a
 record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
-One file per group -- per store and day, per partner -- comes from a single COPY with DuckDB's
-`PARTITION_BY`, which writes `out/store=S001/day=20261205/data_0.idoc` (Hive folders) and the
-same bytes a COPY per group would. Order the records (`ORDER BY document_key, record_index`) so
-each file gets them in order; that sort holds the records at once, so on a tight memory budget a
-COPY per group with a `WHERE` uses less.
+One file per group -- per store and day, per partner -- comes from a single COPY: `file_column`
+names each record's file inside the target directory, `order_column` (optional) orders the records
+within a file. The input needs no sort: the records are spooled by file and each file is written at
+the end, one spool bucket in memory at a time. Without `order_column` a file's records keep the
+order they arrive in, which is file order when they come from a reader.
+
+```text
+COPY (SELECT store || '_' || day || '.idoc' AS file, record_index AS ord, raw_record FROM outbound)
+  TO 'out' (FORMAT sap_idoc, file_column 'file', order_column 'ord')
+```
+
+DuckDB's `PARTITION_BY` writes the same bytes into Hive folders (`out/store=S001/data_0.idoc`), but
+needs the records sorted first.
 
 | Function | Produces |
 |---|---|

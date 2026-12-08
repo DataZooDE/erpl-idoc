@@ -55,8 +55,10 @@ SELECT * FROM (
   UNION ALL
   SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, sdata)
   FROM numbered);
--- one file per store and day. A single COPY ... PARTITION_BY (store, day) writes the same files
--- (byte for byte, in Hive folders) much faster, but sorts every record at once: more memory
--- than the 1.5 GB this bench allows
-.read {D}/copy_files.sql
+-- one file per store and day, in one COPY: file_column names each record's file, order_column
+-- orders the records within it -- no sort of the whole input, one spool bucket in memory at a time
+COPY (SELECT i.store || '_' || strftime(i.business_day, '%Y%m%d') || '.idoc' AS file, o.record_index AS ord,
+             o.raw_record
+      FROM outbound o JOIN idocs i USING (document_key))
+  TO '{D}/out' (FORMAT sap_idoc, file_column 'file', order_column 'ord');
 SELECT 'CHECK', count(*) FROM glob('{D}/out/*.idoc');
