@@ -7,10 +7,10 @@ require erpl_idoc
 
 # a BOOLEAN in a CHAR(1) flag field: true is X, false is blank -- as SAP writes its flags
 query II
-SELECT substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: false, test_run: true}, 'test/fixtures/flight_dict.csv'), 1, 2),
-       substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: true, test_run: false}, 'test/fixtures/flight_dict.csv'), 1, 2);
+SELECT replace(substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: false, test_run: true}, 'test/fixtures/flight_dict.csv'), 1, 2), ' ', '_'),
+       replace(substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: true, test_run: false}, 'test/fixtures/flight_dict.csv'), 1, 2), ' ', '_');
 ----
- X	X
+_X	X_
 
 # the same bytes as the text a flag takes
 query I

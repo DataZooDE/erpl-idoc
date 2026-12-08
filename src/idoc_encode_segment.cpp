@@ -16,6 +16,7 @@
 // wrong data SAP would accept. Segment and dictionary are constant per call site, so
 // the dictionary is read once, at bind time.
 #include "duckdb.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/connection.hpp"
@@ -217,6 +218,15 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 		return "";
 	}
 	auto type = v.type().id();
+	if (type == LogicalTypeId::BOOLEAN) {
+		// #69: SAP's flags are CHAR(1), X or blank
+		if (r.datatype == "CHAR" && r.length == 1) {
+			return BooleanValue::Get(v) ? "X" : "";
+		}
+		throw InvalidInputException("sap_idoc_encode_segment: %s-%s: a BOOLEAN goes into a CHAR(1) flag field "
+		                            "(true is X, false is blank); this field is %s(%lld)",
+		                            segnam, r.name, r.datatype, static_cast<long long>(r.length));
+	}
 	const bool numeric_field = r.datatype == "NUMC" || r.datatype == "DEC" || r.datatype == "CURR" ||
 	                           r.datatype == "QUAN" || r.datatype == "INT1" || r.datatype == "INT2" ||
 	                           r.datatype == "INT4" || r.datatype == "FLTP";
@@ -279,6 +289,29 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 	return v.ToString();
 }
 
+// One row's SDATA; throws InvalidInputException for a value that does not fit its field.
+template <class ENTRIES>
+std::string EncodeRow(const EncodeSegmentBindData &bind, const ENTRIES &entries, idx_t row,
+                      std::vector<int64_t> &offsets, std::vector<int64_t> &lengths, std::vector<std::string> &values) {
+	offsets.clear();
+	lengths.clear();
+	values.clear();
+	for (idx_t i = 0; i < bind.rules.size(); i++) {
+		auto &rule = bind.rules[i];
+		auto text = FormatValue(bind.segnam, rule, duckdb_compat::StructChild(entries[i]).GetValue(row));
+		RejectControlChars(bind.segnam, rule, text);
+		if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
+			TooLong(bind.segnam, rule, text);
+		}
+		offsets.push_back(rule.offset);
+		lengths.push_back(rule.length);
+		values.push_back(std::move(text));
+	}
+	return erpl_idoc::EncodeSdata(offsets, lengths, values);
+}
+
+// ERRORS: sap_idoc_encode_segment_error -- per row the reason it would not encode, NULL when it would
+template <bool ERRORS>
 void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &bind = idoc_compat::BindData(state)->Cast<EncodeSegmentBindData>();
 	const idx_t count = args.size();
@@ -294,23 +327,30 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	std::vector<int64_t> offsets, lengths;
 	std::vector<std::string> values;
 	for (idx_t row = 0; row < count; row++) {
-		offsets.clear();
-		lengths.clear();
-		values.clear();
+		if (!ERRORS) {
+			if (validity.RowIsValid(row)) {
+				out[row] = StringVector::AddString(result, EncodeRow(bind, entries, row, offsets, lengths, values));
+			} else { // a NULL struct is a blank segment
+				offsets.clear();
+				lengths.clear();
+				values.clear();
+				out[row] = StringVector::AddString(result, erpl_idoc::EncodeSdata(offsets, lengths, values));
+			}
+			continue;
+		}
+		std::string reason;
 		if (validity.RowIsValid(row)) {
-			for (idx_t i = 0; i < bind.rules.size(); i++) {
-				auto &rule = bind.rules[i];
-				auto text = FormatValue(bind.segnam, rule, duckdb_compat::StructChild(entries[i]).GetValue(row));
-				RejectControlChars(bind.segnam, rule, text);
-				if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
-					TooLong(bind.segnam, rule, text);
-				}
-				offsets.push_back(rule.offset);
-				lengths.push_back(rule.length);
-				values.push_back(std::move(text));
+			try {
+				EncodeRow(bind, entries, row, offsets, lengths, values);
+			} catch (InvalidInputException &e) {
+				reason = ErrorData(e).RawMessage();
 			}
 		}
-		out[row] = StringVector::AddString(result, erpl_idoc::EncodeSdata(offsets, lengths, values));
+		if (reason.empty()) {
+			FlatVector::SetNull(result, row, true);
+		} else {
+			out[row] = StringVector::AddString(result, reason);
+		}
 	}
 	if (constant) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -321,18 +361,32 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	ScalarFunction fun("sap_idoc_encode_segment", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
-	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun),
+	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun<false>),
 	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
 	RegisterDocScalarFunction(
 	    loader, std::move(fun),
 	    "Build a 1000-character SDATA payload for one segment from typed values: struct fields are matched "
 	    "to the dictionary's fields by name (case-insensitive) and placed at their offsets. DATE -> YYYYMMDD, "
-	    "TIME -> HHMMSS, NUMC zero-padded, DEC/CURR/QUAN left-justified with every decimal of the field "
+	    "TIME -> HHMMSS, BOOLEAN -> X or blank in a CHAR(1) flag, NUMC zero-padded, DEC/CURR/QUAN left-justified "
+	    "with every decimal of the field "
 	    "(the dictionary's 'decimals') and a trailing minus -- as SAP's own BAPI-ALE outbound writes them. "
 	    "A value longer than its field, more decimals than the field keeps, or an unknown field is an error; "
 	    "a missing or NULL field is blank. segnam and dict must be constants.",
 	    {"SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE "
 	     "'2030-12-15'}, 'fb.dict.parquet')"},
+	    {"segnam", "values", "dict"});
+
+	ScalarFunction err("sap_idoc_encode_segment_error", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
+	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun<true>),
+	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
+	RegisterDocScalarFunction(
+	    loader, std::move(err),
+	    "Why sap_idoc_encode_segment would reject a row: NULL when the values encode, otherwise the error the "
+	    "encode would raise (a value longer than its field, not a date, too many decimals, ...). One bad value "
+	    "no longer stops a batch: keep the rows where it is NULL and report the others with their reason. "
+	    "Errors of the arguments themselves (an unknown segment or field) still raise.",
+	    {"SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, passname: name}, "
+	     "'fb.dict.parquet') AS reason FROM bookings WHERE reason IS NOT NULL"},
 	    {"segnam", "values", "dict"});
 }
 
