@@ -33,7 +33,7 @@ query T
 SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM sap_idoc_validate('good',
   'test/fixtures/flight_ext.structure.csv', 'test/fixtures/flight_ext_dict.csv'));
 ----
-document_key,segnum,segnam,field_name,rule,severity,message
+filename,document_key,segnum,segnam,field_name,rule,severity,message
 
 # --- structure ------------------------------------------------------------------------
 statement ok
