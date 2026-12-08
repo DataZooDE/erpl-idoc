@@ -24,6 +24,9 @@ EXT = os.path.join(ROOT, "build/release/extension/erpl_idoc/erpl_idoc.duckdb_ext
 HARD_CAP_MB = int(os.environ.get("BENCH_HARD_CAP_MB", 24 * 1024))
 STEP_TIMEOUT = int(os.environ.get("BENCH_STEP_TIMEOUT", 1800))
 THREADS = int(os.environ.get("BENCH_THREADS", 16))
+# DuckDB's buffer pool caches up to 80% of RAM by default: without a limit, peak RSS measures cache,
+# not need. With it, a step passes its 2 GB memory budget only if it really runs in that much.
+MEMORY_LIMIT = os.environ.get("BENCH_MEMORY_LIMIT", "1536MB")
 
 
 def oracle(s):
@@ -59,6 +62,8 @@ SCENARIOS = {
         ("typed_parquet", "s3_typed_parquet.sql",
          lambda o: f"{o['idocs']} {o['per_name']['Müller, Jörg']}", None),
         ("decode_json", "s3_decode_json.sql", lambda o: str(12 * o["idocs"]), None),
+        ("decoders_prep", "s3_decoders_prep.sql", lambda o: str(o["records"]), None),
+        ("decoders", "s3_decoders.sql", lambda o: f"{o['idocs']} {2 * o['idocs']} {o['idocs']}", None),
         ("roundtrip", "s3_roundtrip.sql", lambda o: "written",
          lambda d: files_equal(os.path.join(d, "export.idoc"), os.path.join(d, "roundtrip.idoc"))),
     ],
@@ -68,7 +73,7 @@ SCENARIOS = {
 def run_step(scen, step, sql_file):
     d = f"build/bench/{scen.lower()}"
     sql = open(os.path.join(ROOT, "bench/scenarios", sql_file), encoding="utf-8").read().replace("{D}", d)
-    script = (f"LOAD '{EXT}';\nLOAD json;\nSET threads={THREADS};\n"
+    script = (f"LOAD '{EXT}';\nLOAD json;\nSET threads={THREADS};\nSET memory_limit='{MEMORY_LIMIT}';\n"
               f"SET temp_directory='{d}/tmp';\n.mode list\n.headers off\n{sql}")
     env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1")
     db = os.path.join(d, "bench.duckdb")
