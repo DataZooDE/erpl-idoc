@@ -73,6 +73,8 @@ std::string JoinRecords(const std::vector<std::string> &records, Framing framing
 // The number of characters of valid UTF-8 text holding a multi-byte character; npos for
 // anything else (ASCII, or bytes that are not UTF-8, such as latin-1).
 size_t Utf8MultibyteChars(const std::string &s);
+// Well-formed UTF-8: what DecodeText accepts for encoding utf-8.
+bool IsWellFormedUtf8(const std::string &s);
 
 // True if `s` is measured in characters rather than bytes, given its nominal width.
 bool IsCharWidth(const std::string &s, size_t nominal);

@@ -20,6 +20,7 @@
 #include "idoc_typed_rules.hpp"
 
 #include "duckdb_compat.hpp"
+#include "duckdb_compat/struct_vector.hpp"
 #include "erpl_idoc_banner.hpp"
 #include "idoc_dict_source.hpp"
 #include "idoc_doc.hpp"
@@ -143,57 +144,129 @@ unique_ptr<FunctionData> DecodeBind(ClientContext &context, vector<unique_ptr<Ex
 	return std::move(bind);
 }
 
-// SDATA as decoded text is sliced by character, which is what a byte offset means for the
-// single-byte SAP code pages the dictionary describes.
-std::string CharSlice(const std::string &text, idx_t offset, idx_t length) {
-	idx_t start = 0, chars = 0;
-	while (start < text.size() && chars < offset) {
-		start++;
-		while (start < text.size() && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) {
-			start++;
+// --- fast slicing shared by the record decoders (perf plan phase 2) ---------------------------
+
+// No byte >= 0x80: checked eight bytes at a time.
+bool IsAscii(const char *p, idx_t n) {
+	idx_t i = 0;
+	for (; i + 8 <= n; i += 8) {
+		uint64_t w;
+		memcpy(&w, p + i, 8);
+		if (w & 0x8080808080808080ULL) {
+			return false;
 		}
-		chars++;
 	}
-	idx_t end = start;
-	chars = 0;
-	while (end < text.size() && chars < length) {
-		end++;
-		while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
-			end++;
+	for (; i < n; i++) {
+		if (static_cast<unsigned char>(p[i]) >= 0x80) {
+			return false;
 		}
-		chars++;
 	}
-	return text.substr(start, end - start);
+	return true;
 }
 
+// The byte offset of every character start of valid UTF-8 text, plus its end.
+void CharStarts(const char *p, idx_t n, vector<uint32_t> &starts) {
+	starts.clear();
+	for (idx_t i = 0; i < n; i++) {
+		if ((static_cast<unsigned char>(p[i]) & 0xC0) != 0x80) {
+			starts.push_back(static_cast<uint32_t>(i));
+		}
+	}
+	starts.push_back(static_cast<uint32_t>(n));
+}
+
+// One typed value written into its child vector; false when the field's text is invalid.
+bool WriteTyped(const TypedFieldRule &f, const std::string &text, Vector &child, idx_t row) {
+	Value value;
+	if (!ParseTypedValue(f, text, value)) {
+		return false;
+	}
+	if (value.IsNull()) {
+		FlatVector::SetNull(child, row, true);
+		return true;
+	}
+	switch (f.kind) {
+	case TypedFieldRule::Kind::DATE:
+		duckdb_compat::FlatData<date_t>(child)[row] = value.GetValue<date_t>();
+		break;
+	case TypedFieldRule::Kind::TIME:
+		duckdb_compat::FlatData<dtime_t>(child)[row] = value.GetValue<dtime_t>();
+		break;
+	case TypedFieldRule::Kind::DECIMAL:
+		switch (f.type.InternalType()) {
+		case PhysicalType::INT16:
+			duckdb_compat::FlatData<int16_t>(child)[row] = value.GetValueUnsafe<int16_t>();
+			break;
+		case PhysicalType::INT32:
+			duckdb_compat::FlatData<int32_t>(child)[row] = value.GetValueUnsafe<int32_t>();
+			break;
+		case PhysicalType::INT64:
+			duckdb_compat::FlatData<int64_t>(child)[row] = value.GetValueUnsafe<int64_t>();
+			break;
+		default:
+			duckdb_compat::FlatData<hugeint_t>(child)[row] = value.GetValueUnsafe<hugeint_t>();
+			break;
+		}
+		break;
+	default:
+		break;
+	}
+	return true;
+}
+
+// sap_idoc_decode writes straight into the STRUCT's child vectors (perf plan phase 2). Text fields
+// of an all-ASCII SDATA are sliced in place; otherwise by character, as before.
 void DecodeFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &bind = idoc_compat::BindData(state)->Cast<DecodeBindData>();
-	for (idx_t row = 0; row < args.size(); row++) {
-		auto sdata_v = args.data[1].GetValue(row);
-		if (sdata_v.IsNull()) {
-			result.SetValue(row, Value(result.GetType()));
+	const idx_t count = args.size();
+	UnifiedVectorFormat in;
+	args.data[1].ToUnifiedFormat(count, in);
+	auto sdatas = UnifiedVectorFormat::GetData<string_t>(in);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &children = StructVector::GetEntries(result);
+	vector<uint32_t> starts;
+	for (idx_t row = 0; row < count; row++) {
+		auto idx = in.sel->get_index(row);
+		if (!in.validity.RowIsValid(idx)) {
+			FlatVector::SetNull(result, row, true);
 			continue;
 		}
-		auto sdata = sdata_v.ToString();
-		child_list_t<Value> values;
-		for (auto &f : bind.fields) {
-			auto text = CharSlice(sdata, static_cast<idx_t>(f.offset), static_cast<idx_t>(f.length));
-			Value value;
+		const auto sdata_t = sdatas[idx];
+		const char *p = sdata_t.GetData();
+		const idx_t n = sdata_t.GetSize();
+		// SDATA is sliced by character: bytes when it is ASCII, else through a character index built once
+		const bool ascii = IsAscii(p, n);
+		if (!ascii) {
+			CharStarts(p, n, starts);
+		}
+		const idx_t chars = ascii ? n : starts.size() - 1;
+		for (idx_t i = 0; i < bind.fields.size(); i++) {
+			auto &f = bind.fields[i];
+			auto &child = duckdb_compat::StructChild(children[i]);
+			idx_t first = std::min<idx_t>(static_cast<idx_t>(f.offset), chars);
+			idx_t last = std::min<idx_t>(first + static_cast<idx_t>(f.length), chars);
+			idx_t from = ascii ? first : starts[first], to = ascii ? last : starts[last];
 			if (f.kind == TypedFieldRule::Kind::TEXT) {
-				value = Value(RTrim(text));
-			} else if (!ParseTypedValue(f, text, value)) {
+				while (to > from && p[to - 1] == ' ') {
+					to--;
+				}
+				duckdb_compat::FlatData<string_t>(child)[row] = StringVector::AddString(child, p + from, to - from);
+				continue;
+			}
+			auto text = std::string(p + from, to - from);
+			if (f.kind == TypedFieldRule::Kind::TEXT) {
+				duckdb_compat::FlatData<string_t>(child)[row] = StringVector::AddString(child, RTrim(text));
+			} else if (!WriteTyped(f, text, child, row)) {
 				if (bind.strict) {
 					throw InvalidInputException("sap_idoc_decode: field '%s' (%s) has invalid value '%s' (expected %s) "
 					                            "in segment %s; pass strict = false to read it as NULL",
 					                            f.name, f.datatype, RTrim(text), ExpectedShape(f), bind.segnam);
 				}
-				value = Value(f.type);
+				FlatVector::SetNull(child, row, true);
 			}
-			values.emplace_back(StringUtil::Lower(f.name), std::move(value));
 		}
-		result.SetValue(row, Value::STRUCT(std::move(values)));
 	}
-	if (args.size() == 1) {
+	if (count == 1 && args.AllConstant()) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
 }
@@ -213,6 +286,14 @@ struct DecodeRecordsBindData : public TableFunctionData {
 struct DecodeRecordsState : public LocalTableFunctionState {
 	idx_t row = 0;
 	idx_t field = 0;
+	// the current record, decoded once for all its fields
+	bool have_record = false;
+	int64_t key = 0;
+	std::string segnum, psgnum, hlevel, segnam, sdata;
+	// how sdata is sliced: 0 = the general path, 1 = ASCII bytes, 2 = well-formed UTF-8 in
+	// character widths through `starts` (each classified once per record, not per field)
+	int mode = 0;
+	vector<uint32_t> starts;
 };
 
 unique_ptr<FunctionData> DecodeRecordsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -256,59 +337,128 @@ unique_ptr<LocalTableFunctionState> DecodeRecordsInitLocal(ExecutionContext &, T
 	return make_uniq<DecodeRecordsState>();
 }
 
-bool IsDataRecord(const Value &type) {
-	if (type.IsNull()) {
-		return false;
-	}
-	auto t = type.ToString();
-	return t == "D" || StringUtil::CIEquals(t, "data");
+void PutStr(Vector &v, idx_t row, const std::string &text) {
+	duckdb_compat::FlatData<string_t>(v)[row] = StringVector::AddString(v, text);
 }
 
+// Writes the output vectors directly and decodes each record's header once (perf plan phase 2).
 OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
                                       DataChunk &output) {
 	auto &bind = data.bind_data->Cast<DecodeRecordsBindData>();
 	auto &state = data.local_state->Cast<DecodeRecordsState>();
+	UnifiedVectorFormat raw_f, type_f;
+	input.data[bind.raw_col].ToUnifiedFormat(input.size(), raw_f);
+	input.data[bind.type_col].ToUnifiedFormat(input.size(), type_f);
+	auto raws = UnifiedVectorFormat::GetData<string_t>(raw_f);
+	auto types = UnifiedVectorFormat::GetData<string_t>(type_f);
+	auto keys = duckdb_compat::FlatData<int64_t>(output.data[0]);
+	auto field_pos = duckdb_compat::FlatData<int32_t>(output.data[5]);
 	idx_t out = 0;
 	while (state.row < input.size() && out < STANDARD_VECTOR_SIZE) {
-		auto raw_v = input.GetValue(bind.raw_col, state.row);
-		if (!IsDataRecord(input.GetValue(bind.type_col, state.row)) || raw_v.IsNull()) {
-			state.row++;
+		if (!state.have_record) {
+			auto ri = raw_f.sel->get_index(state.row), ti = type_f.sel->get_index(state.row);
+			bool data_record = false;
+			if (type_f.validity.RowIsValid(ti)) {
+				auto t = types[ti].GetString();
+				data_record = t == "D" || StringUtil::CIEquals(t, "data");
+			}
+			if (!data_record || !raw_f.validity.RowIsValid(ri)) {
+				state.row++;
+				continue;
+			}
+			auto rec = raws[ri].GetString();
+			state.key = input.GetValue(bind.key_col, state.row).DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+			// the header fields: sliced in place when the record is ASCII (the common case), else as before
+			if (rec.size() == erpl_idoc::DATA_RECORD_LEN && IsAscii(rec.data(), rec.size())) {
+				auto cut = [&](idx_t i) {
+					auto &f = EDI_DD40_FIELDS[i];
+					idx_t len = f.length;
+					while (len > 0 && rec[f.offset + len - 1] == ' ') {
+						len--;
+					}
+					return rec.substr(f.offset, len);
+				};
+				state.segnam = cut(0), state.segnum = cut(3), state.psgnum = cut(4), state.hlevel = cut(5);
+				state.sdata = rec.substr(EDI_DD40_FIELDS[6].offset, EDI_DD40_FIELDS[6].length);
+			} else {
+				// one pass over the header: the characters of a multi-byte record are indexed by
+				// GetFieldRaw itself; SDATA last, so the header fields can come from its prefix
+				state.sdata = GetFieldRaw(rec, EDI_DD40_FIELDS[6]);
+				auto header = rec.substr(0, rec.size() - state.sdata.size());
+				if (header.size() == erpl_idoc::DATA_HEADER_LEN) {
+					auto cut = [&](idx_t i) {
+						auto &f = EDI_DD40_FIELDS[i];
+						return RTrim(header.substr(f.offset, f.length));
+					};
+					state.segnam = cut(0), state.segnum = cut(3), state.psgnum = cut(4), state.hlevel = cut(5);
+				} else {
+					state.segnam = RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[0]));
+					state.segnum = RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[3]));
+					state.psgnum = RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[4]));
+					state.hlevel = RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[5]));
+				}
+			}
+			state.mode = 0;
+			if (IsAscii(state.sdata.data(), state.sdata.size())) {
+				state.mode = 1;
+			} else if (bind.encoding == erpl_idoc::TextEncoding::UTF8 && state.sdata.size() != erpl_idoc::SDATA_LEN &&
+			           erpl_idoc::Utf8MultibyteChars(state.sdata) != std::string::npos &&
+			           erpl_idoc::IsWellFormedUtf8(state.sdata)) {
+				state.mode = 2;
+				CharStarts(state.sdata.data(), state.sdata.size(), state.starts);
+			}
 			state.field = 0;
-			continue;
+			state.have_record = true;
 		}
-		auto rec = StringValue::Get(raw_v);
-		auto key = input.GetValue(bind.key_col, state.row).DefaultCastAs(LogicalType::BIGINT);
-		auto segnam = RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[0]));
-		auto sdata = GetFieldRaw(rec, EDI_DD40_FIELDS[6]);
-		auto it = bind.fields_by_seg.find(segnam);
+		auto it = bind.fields_by_seg.find(state.segnam);
 		bool known = it != bind.fields_by_seg.end();
 		idx_t nfields = known ? it->second.size() : 1;
 		while (state.field < nfields && out < STANDARD_VECTOR_SIZE) {
-			output.SetValue(0, out, key);
-			output.SetValue(1, out, Value(RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[3]))));
-			output.SetValue(2, out, Value(RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[4]))));
-			output.SetValue(3, out, Value(RTrim(GetFieldRaw(rec, EDI_DD40_FIELDS[5]))));
-			output.SetValue(4, out, Value(segnam));
+			keys[out] = state.key;
+			PutStr(output.data[1], out, state.segnum);
+			PutStr(output.data[2], out, state.psgnum);
+			PutStr(output.data[3], out, state.hlevel);
+			PutStr(output.data[4], out, state.segnam);
 			if (known) {
 				auto &f = it->second[state.field];
-				output.SetValue(5, out, Value::INTEGER(static_cast<int32_t>(f.field_pos)));
-				output.SetValue(6, out, Value(f.name));
-				output.SetValue(7, out, f.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(f.datatype));
-				auto raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
-				output.SetValue(8, out, Value(RTrim(erpl_idoc::DecodeText(raw, bind.encoding))));
+				field_pos[out] = static_cast<int32_t>(f.field_pos);
+				PutStr(output.data[6], out, f.name);
+				if (f.datatype.empty()) {
+					FlatVector::SetNull(output.data[7], out, true);
+				} else {
+					PutStr(output.data[7], out, f.datatype);
+				}
+				if (state.mode == 0) {
+					auto raw = erpl_idoc::SliceField(state.sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
+					PutStr(output.data[8], out, RTrim(erpl_idoc::DecodeText(raw, bind.encoding)));
+				} else {
+					// ASCII decodes to itself in every encoding, well-formed UTF-8 read as UTF-8 too
+					const char *p = state.sdata.data();
+					idx_t chars = state.mode == 1 ? state.sdata.size() : state.starts.size() - 1;
+					idx_t first = std::min<idx_t>(static_cast<idx_t>(f.offset), chars);
+					idx_t last = std::min<idx_t>(first + static_cast<idx_t>(f.length), chars);
+					idx_t from = state.mode == 1 ? first : state.starts[first];
+					idx_t to = state.mode == 1 ? last : state.starts[last];
+					while (to > from && p[to - 1] == ' ') {
+						to--;
+					}
+					duckdb_compat::FlatData<string_t>(output.data[8])[out] =
+					    StringVector::AddString(output.data[8], p + from, to - from);
+				}
 			} else {
 				// a segment the dictionary does not know: one row with the whole SDATA, as the reader does
-				output.SetValue(5, out, Value(LogicalType::INTEGER));
-				output.SetValue(6, out, Value(LogicalType::VARCHAR));
-				output.SetValue(7, out, Value(LogicalType::VARCHAR));
-				output.SetValue(8, out, Value(RTrim(erpl_idoc::DecodeText(sdata, bind.encoding))));
+				FlatVector::SetNull(output.data[5], out, true);
+				FlatVector::SetNull(output.data[6], out, true);
+				FlatVector::SetNull(output.data[7], out, true);
+				PutStr(output.data[8], out,
+				       RTrim(state.mode == 0 ? erpl_idoc::DecodeText(state.sdata, bind.encoding) : state.sdata));
 			}
 			state.field++;
 			out++;
 		}
 		if (state.field >= nfields) {
 			state.row++;
-			state.field = 0;
+			state.have_record = false;
 		}
 	}
 	duckdb_compat::SetChildCardinality(output, out);
@@ -317,6 +467,7 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 	}
 	state.row = 0;
 	state.field = 0;
+	state.have_record = false;
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 
@@ -333,38 +484,102 @@ LogicalType RecordStruct(const std::array<erpl_idoc::FieldSpec, N> &fields) {
 	return LogicalType::STRUCT(std::move(children));
 }
 
+// Writes straight into the STRUCT's child vectors (no Value per field, perf plan phase 2). An
+// all-ASCII record long enough for every field is sliced in place -- ASCII decodes to itself in
+// every supported encoding; anything else takes the general path (GetFieldRaw + DecodeText),
+// which also raises its errors.
 template <size_t N>
 void RecordFieldsFun(DataChunk &args, Vector &result, const std::array<erpl_idoc::FieldSpec, N> &fields,
                      bool keep_last_untrimmed) {
-	for (idx_t row = 0; row < args.size(); row++) {
-		auto raw_v = args.data[0].GetValue(row);
-		if (raw_v.IsNull()) {
-			result.SetValue(row, Value(result.GetType()));
+	const idx_t count = args.size();
+	UnifiedVectorFormat in;
+	args.data[0].ToUnifiedFormat(count, in);
+	auto raws = UnifiedVectorFormat::GetData<string_t>(in);
+	const bool has_encoding = args.ColumnCount() > 1;
+	UnifiedVectorFormat enc_in;
+	if (has_encoding) {
+		args.data[1].ToUnifiedFormat(count, enc_in);
+	}
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto &children = StructVector::GetEntries(result);
+	vector<string_t *> out(N);
+	for (idx_t i = 0; i < N; i++) {
+		out[i] = duckdb_compat::FlatData<string_t>(duckdb_compat::StructChild(children[i]));
+	}
+	const idx_t end = fields[N - 1].offset + fields[N - 1].length;
+	std::string last_encoding;
+	auto encoding = erpl_idoc::TextEncoding::UTF8;
+	vector<uint32_t> starts;
+	for (idx_t row = 0; row < count; row++) {
+		auto idx = in.sel->get_index(row);
+		if (!in.validity.RowIsValid(idx)) {
+			FlatVector::SetNull(result, row, true);
 			continue;
 		}
-		auto encoding = erpl_idoc::TextEncoding::UTF8;
-		if (args.ColumnCount() > 1) {
-			auto e = args.data[1].GetValue(row);
-			if (!e.IsNull()) {
-				encoding = CheckedEncodingParam(e);
+		if (has_encoding) {
+			auto e = enc_in.sel->get_index(row);
+			if (enc_in.validity.RowIsValid(e)) {
+				auto name = UnifiedVectorFormat::GetData<string_t>(enc_in)[e].GetString();
+				if (name != last_encoding) {
+					encoding = CheckedEncodingParam(Value(name));
+					last_encoding = name;
+				}
 			}
 		}
-		auto rec = StringValue::Get(raw_v);
+		const auto raw = raws[idx];
+		const char *p = raw.GetData();
+		const idx_t n = raw.GetSize();
+		const bool control = n >= 6 && memcmp(p, "EDI_DC", 6) == 0;
 		// the other record type is NULL, not an error, so the function runs over a mixed table (#67)
-		if (erpl_idoc::IsControlRecord(rec) == keep_last_untrimmed) {
-			result.SetValue(row, Value(result.GetType()));
+		if (control == keep_last_untrimmed) {
+			FlatVector::SetNull(result, row, true);
 			continue;
 		}
-		child_list_t<Value> values;
+		const bool ascii = n >= end && IsAscii(p, n);
+		if (ascii) {
+			for (idx_t i = 0; i < N; i++) {
+				const char *f = p + fields[i].offset;
+				idx_t len = fields[i].length;
+				if (!(keep_last_untrimmed && i + 1 == N)) {
+					while (len > 0 && f[len - 1] == ' ') {
+						len--;
+					}
+				}
+				out[i][row] = StringVector::AddString(duckdb_compat::StructChild(children[i]), f, len);
+			}
+			continue;
+		}
+		auto rec = raw.GetString();
+		// A record in character widths (a Unicode SAP's file port, #45): valid multi-byte UTF-8 that is
+		// not its nominal byte length. Read as UTF-8, every field -- a slice between characters --
+		// decodes to itself: index the characters once and cut every field from the index.
+		const idx_t nominal = control ? erpl_idoc::CONTROL_RECORD_LEN : erpl_idoc::DATA_RECORD_LEN;
+		if (encoding == erpl_idoc::TextEncoding::UTF8 && n != nominal &&
+		    erpl_idoc::Utf8MultibyteChars(rec) != std::string::npos && erpl_idoc::IsWellFormedUtf8(rec)) {
+			CharStarts(p, n, starts);
+			const idx_t width = starts.size() - 1;
+			if (width >= end) {
+				for (idx_t i = 0; i < N; i++) {
+					idx_t from = starts[fields[i].offset], to = starts[fields[i].offset + fields[i].length];
+					if (!(keep_last_untrimmed && i + 1 == N)) {
+						while (to > from && p[to - 1] == ' ') {
+							to--;
+						}
+					}
+					out[i][row] = StringVector::AddString(duckdb_compat::StructChild(children[i]), p + from, to - from);
+				}
+				continue;
+			}
+		}
 		for (idx_t i = 0; i < N; i++) {
 			auto text = erpl_idoc::DecodeText(GetFieldRaw(rec, fields[i]), encoding);
-			bool last = i + 1 == N;
-			values.emplace_back(StringUtil::Lower(fields[i].name),
-			                    Value(last && keep_last_untrimmed ? text : RTrim(text)));
+			if (!(keep_last_untrimmed && i + 1 == N)) {
+				text = RTrim(text);
+			}
+			out[i][row] = StringVector::AddString(duckdb_compat::StructChild(children[i]), text);
 		}
-		result.SetValue(row, Value::STRUCT(std::move(values)));
 	}
-	if (args.size() == 1) {
+	if (count == 1 && args.AllConstant()) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
 }

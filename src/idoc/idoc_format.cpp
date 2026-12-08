@@ -625,6 +625,10 @@ void ValidateEncoding(const std::string &encoding) {
 	ResolveEncoding(encoding);
 }
 
+bool IsWellFormedUtf8(const std::string &s) {
+	return IsValidUtf8(s);
+}
+
 std::string DecodeText(const std::string &raw, TextEncoding e) {
 	// Fast path: all-ASCII text is identical in every supported encoding (the common case).
 	bool high = false;
