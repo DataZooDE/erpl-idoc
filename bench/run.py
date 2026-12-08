@@ -59,6 +59,7 @@ SCENARIOS = {
     ],
     "S3": [
         ("read", "s3_read.sql", lambda o: str(o["records"]), None),
+        ("read_long", "s3_read_long.sql", lambda o: f"{2 * o['idocs']} {o['idocs']}", None),
         ("typed_parquet", "s3_typed_parquet.sql",
          lambda o: f"{o['idocs']} {o['per_name']['Müller, Jörg']}", None),
         ("decode_json", "s3_decode_json.sql", lambda o: str(12 * o["idocs"]), None),
