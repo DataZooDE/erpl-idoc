@@ -1,0 +1,116 @@
+# name: test/sql/idoc_projection.test
+# description: the readers decode only the columns a query reads (projection pushdown, perf plan
+#              phase 3); any subset, in any order, with filename, count(*) and filters, gives what
+#              the full rows give
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE MACRO same(a, b) AS TABLE
+SELECT (SELECT count(*) FROM (FROM query(a) EXCEPT ALL FROM query(b)))
+     + (SELECT count(*) FROM (FROM query(b) EXCEPT ALL FROM query(a))) AS d;
+
+statement ok
+SET VARIABLE files = ['test/fixtures/flight.idoc', 'test/fixtures/w43_utf8.idoc', 'test/fixtures/idocs/*.idoc'];
+
+# the reference: full rows, materialized (every column decoded)
+statement ok
+CREATE TABLE f_read AS SELECT * FROM sap_idoc_read(getvariable('files'), filename := true);
+
+statement ok
+CREATE TABLE f_ctl AS SELECT * FROM sap_idoc_read_control(getvariable('files'), filename := true);
+
+statement ok
+CREATE TABLE f_raw AS SELECT * FROM sap_idoc_read_raw(getvariable('files'));
+
+statement ok
+CREATE TABLE f_seg AS SELECT * FROM sap_idoc_read_segment(['test/fixtures/flight.idoc', 'test/fixtures/w43_utf8.idoc'], 'E1BPSBONEW', 'test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE TABLE f_segt AS SELECT * FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true);
+
+statement ok
+CREATE TABLE f_fields AS SELECT * FROM sap_idoc_read_fields(getvariable('files'), 'test/fixtures/flight_dict.csv', filename := true);
+
+# --- sap_idoc_read ---------------------------------------------------------------------------
+query I
+FROM same('SELECT segnam, document_key FROM sap_idoc_read(getvariable(''files''))',
+          'SELECT segnam, document_key FROM f_read');
+----
+0
+
+query I
+FROM same('SELECT sdata, filename FROM sap_idoc_read(getvariable(''files''), filename := true)',
+          'SELECT sdata, filename FROM f_read');
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM f_read)
+FROM sap_idoc_read(getvariable('files'));
+----
+true
+
+query I
+FROM same('SELECT hlevel, psgnum, mandt FROM sap_idoc_read(getvariable(''files'')) WHERE segnam = ''E1BPSBONEW''',
+          'SELECT hlevel, psgnum, mandt FROM f_read WHERE segnam = ''E1BPSBONEW''');
+----
+0
+
+# --- sap_idoc_read_control -------------------------------------------------------------------------
+query I
+FROM same('SELECT arckey, idoctyp FROM sap_idoc_read_control(getvariable(''files''))',
+          'SELECT arckey, idoctyp FROM f_ctl');
+----
+0
+
+query I
+FROM same('SELECT filename, serial, tabnam FROM sap_idoc_read_control(getvariable(''files''), filename := true)',
+          'SELECT filename, serial, tabnam FROM f_ctl');
+----
+0
+
+# --- sap_idoc_read_raw ---------------------------------------------------------------------------------
+query I
+FROM same('SELECT raw_record FROM sap_idoc_read_raw(getvariable(''files''))',
+          'SELECT raw_record FROM f_raw');
+----
+0
+
+query I
+FROM same('SELECT record_type, record_index FROM sap_idoc_read_raw(getvariable(''files'')) WHERE record_type = ''C''',
+          'SELECT record_type, record_index FROM f_raw WHERE record_type = ''C''');
+----
+0
+
+# --- sap_idoc_read_segment, untyped and typed -----------------------------------------------------------
+query I
+FROM same('SELECT passname, airlineid FROM sap_idoc_read_segment([''test/fixtures/flight.idoc'', ''test/fixtures/w43_utf8.idoc''], ''E1BPSBONEW'', ''test/fixtures/flight_dict.csv'')',
+          'SELECT passname, airlineid FROM f_seg');
+----
+0
+
+query I
+FROM same('SELECT flightdate, segnum FROM sap_idoc_read_segment(''test/fixtures/flight.idoc'', ''E1BPSBONEW'', ''test/fixtures/flight_dict.csv'', typed := true)',
+          'SELECT flightdate, segnum FROM f_segt');
+----
+0
+
+query T
+SELECT passname FROM sap_idoc_read_segment('test/fixtures/w43_utf8.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv');
+----
+W43 Müller Äöüß
+
+# --- sap_idoc_read_fields ------------------------------------------------------------------------------------
+query I
+FROM same('SELECT value, field_name FROM sap_idoc_read_fields(getvariable(''files''), ''test/fixtures/flight_dict.csv'')',
+          'SELECT value, field_name FROM f_fields');
+----
+0
+
+query I
+FROM same('SELECT filename, datatype FROM sap_idoc_read_fields(getvariable(''files''), ''test/fixtures/flight_dict.csv'', filename := true)',
+          'SELECT filename, datatype FROM f_fields');
+----
+0
