@@ -51,7 +51,7 @@ Release build, 32-core machine, `threads=16`.
 
 | Step | Baseline (main 05abaef, 2026-12-08) | After |
 |---|---|---|
-| S1/build | 62.5 s, **14.5 GB** | 61 s, 4.7 GB (phase 4: encode 94 s -> 15 s, number 19.5 s/14 GB -> 4.4 s; the rest is DuckDB storing 3.6M 1 KB rows, see below) |
+| S1/build | 62.5 s, **14.5 GB** | 61 s, 4.7 GB (phase 4: encode 94 s -> 15 s, number 19.5 s/14 GB -> 4.4 s; the rest is DuckDB storing 3.6M 1 KB rows, see below); **38.5 s** with one grouped COPY for the 1,500 files (11 s, 0.9 GB, instead of 53 s) |
 | S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | **4.9 s, 319 MB** (streaming validate, phase 1) |
 | S1/report | 17.8 s, 3.1 GB | 16.6 s, **1.0 GB** (phase 3: decode, then join -- as example 03 does) |
 | S2/inventory | 2.9 s, 0.7 GB | |
