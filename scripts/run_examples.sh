@@ -35,8 +35,11 @@ CREATE SECRET a4h (TYPE sap_rfc, ASHOST '$ERPL_SAP_ASHOST', SYSNR '$ERPL_SAP_SYS
 	out=$({ echo ".output /dev/null"; echo "$pre"; echo ".output"; cat "$f"; } | "$DUCKDB" -unsigned -bail -list -noheader :memory: 2>&1)
 	rc=$?
 	n=$(grep -c '^PASS ' <<<"$out")
-	if [ $rc -ne 0 ] || grep -qE '^(FAIL|[A-Za-z ]*Error:)' <<<"$out"; then
-		echo "FAIL $f ($n checks passed before)"; grep -E 'FAIL|Error' <<<"$out" | head -5 | sed 's/^/     /'
+	# every check must print its PASS: a check that prints nothing (error(NULL) is NULL, not an
+	# error) would otherwise pass unseen
+	want=$(grep -c "THEN 'PASS " "$f")
+	if [ $rc -ne 0 ] || grep -qE '^(FAIL|[A-Za-z ]*Error:)' <<<"$out" || [ "$n" -lt "$want" ]; then
+		echo "FAIL $f ($n of $want checks passed)"; grep -E 'FAIL|Error' <<<"$out" | head -5 | sed 's/^/     /'
 		failed=1
 	else
 		echo "ok   $f ($n checks)"

@@ -92,9 +92,9 @@ SELECT CASE WHEN (SELECT count(*) FROM idocs) = 2
 -- R220's receipt 300015 has three line items: a valid WPUBON01 allows up to 500
 SELECT CASE WHEN (SELECT count(*) FROM sap_idoc_validate('outbound', getvariable('structure'), getvariable('dict'))) = 0
             THEN 'PASS every receipt, with several items and a return, is a valid WPUBON01'
-            ELSE error('FAIL validation: ' || (SELECT string_agg(DISTINCT segnam || ' ' || rule, '; ')
+            ELSE error('FAIL validation: ' || coalesce((SELECT string_agg(DISTINCT segnam || ' ' || rule, '; ')
                                                  FROM sap_idoc_validate('outbound', getvariable('structure'),
-                                                                        getvariable('dict')))) END AS check_syntax;
+                                                                        getvariable('dict'))), '(none)')) END AS check_syntax;
 
 -- a receipt that lost its payment is not
 CREATE OR REPLACE TABLE broken AS

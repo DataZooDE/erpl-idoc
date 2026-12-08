@@ -56,7 +56,9 @@ SELECT b.agency_ref, b.agency,
          WHEN a.airlineid IS NULL THEN 'unknown airline in flight ' || b.flight
          WHEN try_strptime(b.flight_date, '%d.%m.%Y') IS NULL THEN 'invalid flight date ' || b.flight_date
          WHEN c.sap_value IS NULL THEN 'unknown travel class ' || b.travel_class
-         WHEN length(b.passenger) > 25 THEN 'passenger name longer than 25 characters'
+         -- anything the segment would refuse (a name longer than its field, ...), in the encoder's words
+         ELSE sap_idoc_encode_segment_error('E1BPSBONEW', {passname: b.passenger, passform: b.title},
+                                            getvariable('dict'))
        END AS rejection
 FROM inbound b
 LEFT JOIN airlines a ON a.prefix = substr(b.flight, 1, 2)
@@ -69,8 +71,8 @@ SELECT agency_ref, rejection FROM mapped WHERE rejection IS NOT NULL ORDER BY ag
 SELECT CASE WHEN (SELECT string_agg(agency_ref, ',' ORDER BY agency_ref) FROM mapped WHERE rejection IS NOT NULL)
                  = 'AG-1004,AG-1005,AG-1006'
             THEN 'PASS three bookings turned away: an impossible date, an unknown class, an unknown airline'
-            ELSE error('FAIL rejections: ' || (SELECT string_agg(agency_ref || '=' || rejection, '; ') FROM mapped
-                                                 WHERE rejection IS NOT NULL)) END AS check_rejections;
+            ELSE error('FAIL rejections: ' || coalesce((SELECT string_agg(agency_ref || '=' || rejection, '; ') FROM mapped
+                                                 WHERE rejection IS NOT NULL), '(none)')) END AS check_rejections;
 
 -- --- 3. segments from typed values, numbered from the structure ---------------
 -- One row per segment, in document order. sap_idoc_encode_segment places every
@@ -115,9 +117,9 @@ FROM numbered;
 -- --- 4. the type's syntax, checked before anything leaves -----------------------
 SELECT CASE WHEN (SELECT count(*) FROM sap_idoc_validate('outbound', getvariable('structure'), getvariable('dict'))) = 0
             THEN 'PASS the three accepted bookings are valid FLIGHTBOOKING_CREATEFROMDAT01 IDocs'
-            ELSE error('FAIL validation: ' || (SELECT string_agg(document_key || ' ' || segnam || ' ' || rule, '; ')
+            ELSE error('FAIL validation: ' || coalesce((SELECT string_agg(document_key || ' ' || segnam || ' ' || rule, '; ')
                                                  FROM sap_idoc_validate('outbound', getvariable('structure'),
-                                                                        getvariable('dict')))) END AS check_syntax;
+                                                                        getvariable('dict'))), '(none)')) END AS check_syntax;
 
 -- --- 5. the file for SAP's inbound file port -------------------------------------
 -- A Unicode SAP's file port reads one record per line, each data record as long as its

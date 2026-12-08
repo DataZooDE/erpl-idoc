@@ -59,7 +59,7 @@ FROM payments z JOIN receipts r ON r.filename = z.filename AND r.document_key = 
 -- --- checks --------------------------------------------------------------------
 SELECT CASE WHEN (SELECT sum(line_value) FROM sales) = 38.20
             THEN 'PASS revenue across both stores is 38.20 EUR, the return deducted'
-            ELSE error('FAIL revenue: ' || (SELECT sum(line_value) FROM sales)::VARCHAR) END AS check_revenue;
+            ELSE error('FAIL revenue: ' || coalesce((SELECT sum(line_value) FROM sales)::VARCHAR, '(none)')) END AS check_revenue;
 
 SELECT CASE WHEN (SELECT quantity FROM sales WHERE article = '2000000001234') = 0.875
             THEN 'PASS the weighed article keeps its quantity: 0.875'
@@ -69,10 +69,12 @@ SELECT CASE WHEN (SELECT quantity FROM sales WHERE receipt = '200872') = -1
             THEN 'PASS the return (receipt 200872) is a negative quantity'
             ELSE error('FAIL return sign') END AS check_return;
 
--- reconciliation: each receipt's lines add up to its payment
+-- reconciliation: each receipt's lines add up to its payment, and no receipt lacks either side
 SELECT CASE WHEN NOT EXISTS (
          SELECT 1 FROM (SELECT store, receipt, sum(line_value) AS lines FROM sales GROUP BY ALL) s
-         JOIN paid USING (store, receipt) WHERE s.lines <> paid.amount)
+         FULL OUTER JOIN (SELECT store, receipt, sum(amount) AS amount FROM paid GROUP BY ALL) p
+           USING (store, receipt)
+         WHERE s.lines IS DISTINCT FROM p.amount)
             THEN 'PASS every receipt''s lines add up to its payment'
             ELSE error('FAIL a receipt does not reconcile') END AS check_reconciliation;
 

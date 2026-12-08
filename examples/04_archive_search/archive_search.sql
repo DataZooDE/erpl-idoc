@@ -42,7 +42,7 @@ SELECT file, document_key, idoctyp FROM inventory WHERE arckey = 'AG-1003';
 -- --- checks --------------------------------------------------------------------
 SELECT CASE WHEN (SELECT count(*) FROM inventory) = 14
             THEN 'PASS 14 IDocs in 11 files: 9 types from SAP, 3 bookings, 2 POS days'
-            ELSE error('FAIL inventory count: ' || (SELECT count(*) FROM inventory)::VARCHAR) END AS check_inventory;
+            ELSE error('FAIL inventory count: ' || coalesce((SELECT count(*) FROM inventory)::VARCHAR, '(none)')) END AS check_inventory;
 
 SELECT CASE WHEN (SELECT file || '#' || document_key || ' ' || arckey FROM found) = 'out_bookings.idoc#2 AG-1002'
             THEN 'PASS the passenger is found in out_bookings.idoc, IDoc 2, partner reference AG-1002'
