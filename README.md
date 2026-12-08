@@ -169,10 +169,12 @@ Parameters of the flat-file readers:
 - `sap_idoc_read_fields` also takes `include_unknown := false`, which drops segments the dictionary
   doesn't describe.
 
-Each flat-file reader takes a path, a glob, or a `LIST` of paths. A glob or list is read in
-parallel, one thread per file, in constant memory, so rows across files come in no particular
-order. `document_key` numbers the IDocs **within each file**, so across files join on
-`(filename, document_key)`:
+Each flat-file reader takes a path, a glob, or a `LIST` of paths, and reads in parallel in
+constant memory: a glob or list one thread per file, and a large file (from twice
+`erpl_idoc_split_bytes`, 32 MB, on) several threads at once, in ranges cut where an IDoc starts.
+The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
+keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
+**within each file**, so across files join on `(filename, document_key)`:
 
 ```sql
 SELECT regexp_extract(c.filename, '[^/]+$') AS file, c.document_key, c.idoctyp, s.passname
@@ -389,7 +391,11 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   file, an umlaut is two bytes in one position, and such lines are read by character. A record
   exactly 524 or 1063 *bytes* wide stays byte-sliced.
 - `document_key` restarts in every file: join on `(filename, document_key)`.
-- `COPY` writes rows in the order given: always `ORDER BY`.
+- `COPY` writes rows in the order given. Records read by the readers come in file order; records
+  you build yourself need an `ORDER BY`.
+- A large file is read by up to `erpl_idoc_split_threads` threads (8; `0` = all of DuckDB's),
+  in ranges of `erpl_idoc_split_bytes` (32 MB; `0` = one thread per file). Every thread of an
+  order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.
 

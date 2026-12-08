@@ -419,6 +419,122 @@ static std::string NotAligned(int64_t record, size_t offset) {
 	       "trimmed by an editor), or it has another framing";
 }
 
+std::vector<IdocRange> PlanIdocRanges(ByteSource src, uint64_t size, bool framing_known, Framing framing,
+                                      uint64_t target) {
+	std::vector<IdocRange> ranges;
+	if (target == 0 || size < 2 * target) {
+		return ranges;
+	}
+	// a sliding window over the file: `buf` holds bytes [base, base + buf.size())
+	std::string buf;
+	uint64_t base = 0;
+	bool eof = false;
+	auto fill = [&](uint64_t upto) { // make bytes up to `upto` (absolute, exclusive) available
+		char tmp[1 << 16];
+		while (base + buf.size() < upto && !eof) {
+			size_t n = src(tmp, sizeof(tmp));
+			if (n == 0) {
+				eof = true;
+				break;
+			}
+			buf.append(tmp, n);
+		}
+		return base + buf.size() >= upto;
+	};
+	auto drop_before = [&](uint64_t pos) { // forget bytes before `pos`
+		if (pos > base + (1 << 20)) {
+			buf.erase(0, pos - base);
+			base = pos;
+		}
+	};
+	auto at = [&](uint64_t pos) -> const char * { return buf.data() + (pos - base); };
+
+	uint64_t pos = 0;
+	if (fill(3) && buf.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+		pos = 3;
+	}
+	if (!fill(pos + CONTROL_RECORD_LEN + 2)) {
+		return ranges;
+	}
+	if (*at(pos) == '<') {
+		return ranges; // IDoc-XML is read whole
+	}
+	if (!framing_known) {
+		framing = DetectFramingPrefix(at(pos), base + buf.size() - pos);
+	}
+	int64_t records = 0, controls = 0;
+	uint64_t range_start = 0, next_cut = target;
+	int64_t range_doc = 0, range_rec = 0;
+	while (true) {
+		uint64_t rec_start = pos, rec_end;
+		bool control;
+		if (framing == Framing::FIXED) {
+			if (!fill(pos + 6)) {
+				if (base + buf.size() == pos) {
+					break; // clean end
+				}
+				return {}; // truncated
+			}
+			control = memcmp(at(pos), "EDI_DC", 6) == 0;
+			uint64_t len = control ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
+			if (!fill(pos + len)) {
+				return {};
+			}
+			if (!control && !PlausibleDataRecord(std::string(at(pos), DATA_HEADER_LEN))) {
+				return {}; // misaligned: the sequential reader reports where
+			}
+			rec_end = pos + len;
+		} else {
+			// one line; blank lines are skipped, as the streamer does
+			fill(pos + 1);
+			if (base + buf.size() <= pos) {
+				break;
+			}
+			const char *nl = nullptr;
+			while (true) {
+				nl = static_cast<const char *>(memchr(at(pos), '\n', base + buf.size() - pos));
+				if (nl || eof) {
+					break;
+				}
+				if (base + buf.size() - pos > DATA_RECORD_LEN * 4 + 2) {
+					return {}; // a line far longer than any record: leave it to the reader
+				}
+				fill(base + buf.size() + (1 << 16));
+			}
+			uint64_t line_end = nl ? base + (nl - buf.data()) : base + buf.size();
+			rec_end = nl ? line_end + 1 : line_end;
+			uint64_t len = line_end - pos;
+			if (len > 0 && framing == Framing::TERMINATED_CRLF && *at(line_end - 1) == '\r') {
+				len--;
+			}
+			if (len == 0) {
+				pos = rec_end;
+				drop_before(pos);
+				continue;
+			}
+			control = len >= 6 && memcmp(at(pos), "EDI_DC", 6) == 0;
+		}
+		if (control && rec_start >= next_cut && rec_start > range_start) {
+			ranges.push_back({range_start, rec_start, range_doc, range_rec});
+			range_start = rec_start;
+			range_doc = controls;
+			range_rec = records;
+			while (next_cut <= rec_start) {
+				next_cut += target;
+			}
+		}
+		records++;
+		controls += control;
+		pos = rec_end;
+		drop_before(pos);
+	}
+	if (ranges.empty()) {
+		return ranges;
+	}
+	ranges.push_back({range_start, pos, range_doc, range_rec});
+	return ranges;
+}
+
 bool RecordStreamer::Next(IdocRecord &out) {
 	if (!bom_checked_) {
 		bom_checked_ = true;

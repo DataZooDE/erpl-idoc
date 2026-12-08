@@ -159,6 +159,15 @@ public:
 	bool Next(IdocRecord &out);
 
 	Framing framing() const { return framing_; }
+	// Start numbering at these bases: the stream is a range of a larger file that starts at byte
+	// `offset`, right before the IDoc with document_key `document_key + 1`, at record
+	// `record_index` (perf plan phase 3b). A range not at the file's start has no byte order mark.
+	void StartAt(int64_t document_key, int64_t record_index, size_t offset) {
+		document_key_ = document_key;
+		record_index_ = record_index;
+		offset_ = offset;
+		bom_checked_ = offset > 0;
+	}
 	// Peak internal buffer bytes held so far — for tests asserting bounded memory.
 	size_t high_water() const { return high_water_; }
 
@@ -179,6 +188,23 @@ private:
 	int64_t record_index_ = 0;
 	size_t high_water_ = 0;
 };
+
+// A byte range of a large IDoc file that one thread reads on its own (perf plan phase 3b). It
+// starts at a control record -- so it holds whole IDocs -- and carries the numbering of the
+// records before it.
+struct IdocRange {
+	uint64_t start;
+	uint64_t end;
+	int64_t base_document_key; // document_key of the last IDoc before the range
+	int64_t base_record_index; // record_index of the range's first record
+};
+
+// Plan the ranges of a file of `size` bytes read through `src` from its start: one cut at the
+// first control record at or past every `target` bytes. Returns no ranges -- read the file whole --
+// when it is smaller than two targets, is IDoc-XML, or anything looks damaged (the sequential
+// reader then reports it as it always has).
+std::vector<IdocRange> PlanIdocRanges(ByteSource src, uint64_t size, bool framing_known, Framing framing,
+                                      uint64_t target);
 
 // Text encoding of the bytes in an IDoc file. Resolve it once (ResolveEncoding) and pass the
 // enum to DecodeText on the scan path.

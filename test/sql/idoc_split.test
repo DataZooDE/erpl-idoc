@@ -1,0 +1,116 @@
+# name: test/sql/idoc_split.test
+# description: a large file is read by several threads in ranges cut at control records (perf plan
+#              phase 3b): every reader, validate and decode_fields give exactly what one thread
+#              gives -- document_key and record_index included -- and a COPY of one file without
+#              ORDER BY reproduces it byte for byte
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+SET threads = 8;
+
+# 2,000 IDocs of different sizes (1-4 passengers), fixed width, LF lines, CRLF lines and UTF-8 lines
+statement ok
+CREATE TABLE src AS
+SELECT r.document_key, r.record_index, r.raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') r;
+
+statement ok
+CREATE TABLE many AS
+SELECT i AS k, x.record_index * 10 + j AS o, x.raw_record
+FROM range(2000) t(i), range(1 + i % 4) u(j), src x
+WHERE x.record_index = 0 AND j = 0 OR x.record_index > 0;
+
+statement ok
+COPY (SELECT raw_record FROM many ORDER BY k, o) TO '__TEST_DIR__/split_fixed.idoc' (FORMAT sap_idoc);
+
+statement ok
+COPY (SELECT raw_record FROM many ORDER BY k, o) TO '__TEST_DIR__/split_lf.idoc' (FORMAT sap_idoc, framing 'lf');
+
+statement ok
+COPY (SELECT raw_record FROM many ORDER BY k, o) TO '__TEST_DIR__/split_crlf.idoc' (FORMAT sap_idoc, framing 'crlf');
+
+statement ok
+COPY (SELECT raw_record FROM range(1500) t(i), sap_idoc_read_raw('test/fixtures/w43_utf8.idoc') ORDER BY i, record_index)
+  TO '__TEST_DIR__/split_utf8.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/fixtures/flight_dict.csv');
+
+foreach f split_fixed split_lf split_crlf split_utf8
+
+# one thread per file
+statement ok
+SET erpl_idoc_split_bytes = 0;
+
+statement ok
+CREATE OR REPLACE TABLE w_raw AS FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc');
+
+statement ok
+CREATE OR REPLACE TABLE w_read AS FROM sap_idoc_read('__TEST_DIR__/${f}.idoc');
+
+statement ok
+CREATE OR REPLACE TABLE w_ctl AS FROM sap_idoc_read_control('__TEST_DIR__/${f}.idoc');
+
+statement ok
+CREATE OR REPLACE TABLE w_seg AS FROM sap_idoc_read_segment('__TEST_DIR__/${f}.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true);
+
+statement ok
+CREATE OR REPLACE TABLE w_fields AS FROM sap_idoc_read_fields('__TEST_DIR__/${f}.idoc', 'test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE OR REPLACE TABLE w_val AS FROM sap_idoc_validate('__TEST_DIR__/${f}.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+
+# ranges of ~16 KB: dozens per file
+statement ok
+SET erpl_idoc_split_bytes = 16384;
+
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc') EXCEPT ALL FROM w_raw))
+     + (SELECT count(*) FROM (FROM w_raw EXCEPT ALL FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc')));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_read('__TEST_DIR__/${f}.idoc') EXCEPT ALL FROM w_read))
+     + (SELECT count(*) FROM (FROM w_read EXCEPT ALL FROM sap_idoc_read('__TEST_DIR__/${f}.idoc')));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_read_control('__TEST_DIR__/${f}.idoc') EXCEPT ALL FROM w_ctl))
+     + (SELECT count(*) FROM (FROM w_ctl EXCEPT ALL FROM sap_idoc_read_control('__TEST_DIR__/${f}.idoc')));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_read_segment('__TEST_DIR__/${f}.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true) EXCEPT ALL FROM w_seg))
+     + (SELECT count(*) FROM (FROM w_seg EXCEPT ALL FROM sap_idoc_read_segment('__TEST_DIR__/${f}.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true)));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_read_fields('__TEST_DIR__/${f}.idoc', 'test/fixtures/flight_dict.csv') EXCEPT ALL FROM w_fields))
+     + (SELECT count(*) FROM (FROM w_fields EXCEPT ALL FROM sap_idoc_read_fields('__TEST_DIR__/${f}.idoc', 'test/fixtures/flight_dict.csv')));
+----
+0
+
+# validate sees whole IDocs in every range: the same findings (2-4 passengers are too many)
+query I
+SELECT (SELECT count(*) FROM (FROM sap_idoc_validate('__TEST_DIR__/${f}.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv') EXCEPT ALL FROM w_val))
+     + (SELECT count(*) FROM (FROM w_val EXCEPT ALL FROM sap_idoc_validate('__TEST_DIR__/${f}.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv')));
+----
+0
+
+# the file's order survives parallel reading: a COPY without ORDER BY writes the same bytes
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc'))
+  TO '__TEST_DIR__/${f}_copy.idoc' (FORMAT sap_idoc, framing 'lf', validate false);
+
+statement ok
+COPY (SELECT raw_record FROM w_raw ORDER BY record_index)
+  TO '__TEST_DIR__/${f}_ref.idoc' (FORMAT sap_idoc, framing 'lf', validate false);
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/${f}_copy.idoc')) = (SELECT content FROM read_blob('__TEST_DIR__/${f}_ref.idoc'));
+----
+true
+
+endloop

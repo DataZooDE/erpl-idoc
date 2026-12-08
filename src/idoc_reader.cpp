@@ -101,7 +101,7 @@ static void ReadIdocScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	// column -> EDI_DD40 field: docnum, segnum, segnam, psgnum, hlevel, mandt (right-trimmed, not decoded)
 	static const idx_t header_field[] = {0, 2, 3, 0, 4, 5, 1};
 	idx_t out_row = 0;
-	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
+	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l, out_row == 0)) {
 		auto &rec = l.pending;
 		if (rec.is_control) {
 			IdocConsume(l); // sap_idoc_read only surfaces data records
@@ -160,7 +160,7 @@ static void ReadIdocControlScan(ClientContext &context, TableFunctionInput &data
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
 	const idx_t nfields = EDI_DC40_FIELDS.size();
 	idx_t out_row = 0;
-	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
+	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l, out_row == 0)) {
 		auto &rec = l.pending;
 		if (!rec.is_control) {
 			IdocConsume(l);
@@ -209,7 +209,7 @@ static void ReadIdocRawScan(ClientContext &context, TableFunctionInput &data_p, 
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
 	idx_t out_row = 0;
-	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
+	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l, out_row == 0)) {
 		auto &rec = l.pending;
 		for (idx_t j = 0; j < g.column_ids.size(); j++) {
 			auto c = g.column_ids[j];
@@ -253,6 +253,7 @@ static TableFunctionSet MakeReaderSet(const string &name, table_function_t scan,
 	for (auto &first : vector<LogicalType> {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)}) {
 		TableFunction f(duckdb_compat::FunctionName(name), {first}, scan, bind, init, IdocInitLocal);
 		f.projection_pushdown = true; // only the columns a query reads are decoded
+		f.get_partition_data = IdocPartitionData; // file order under parallel reading
 		AddReaderParams(f);
 		set.AddFunction(std::move(f));
 	}

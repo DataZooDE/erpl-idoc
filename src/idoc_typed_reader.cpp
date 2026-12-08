@@ -154,7 +154,7 @@ static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, 
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
 	const idx_t nfields = bind.fields.size();
 	idx_t out_row = 0;
-	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
+	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l, out_row == 0)) {
 		auto &rec = l.pending;
 		if (rec.is_control) {
 			IdocConsume(l);
@@ -295,7 +295,7 @@ static void ReadFieldsScan(ClientContext &context, TableFunctionInput &data_p, D
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
 	idx_t out_row = 0;
-	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
+	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l, out_row == 0)) {
 		auto &rec = l.pending;
 		if (rec.is_control) {
 			IdocConsume(l);
@@ -386,6 +386,7 @@ void RegisterIdocTypedReaderFunctions(ExtensionLoader &loader) {
 			                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadSegmentScan),
 	                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadSegmentBind), ReadSegmentInitGlobal, TypedInitLocal);
 			f.projection_pushdown = true; // only the columns a query reads are decoded
+			f.get_partition_data = IdocPartitionData; // file order under parallel reading
 			duckdb_compat::AddNamedParameter(f, "filename", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "encoding", LogicalType::VARCHAR);
 			duckdb_compat::AddNamedParameter(f, "lenient", LogicalType::BOOLEAN);
@@ -415,6 +416,7 @@ void RegisterIdocTypedReaderFunctions(ExtensionLoader &loader) {
 	                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadFieldsBind),
 			                ReadFieldsInitGlobal, TypedInitLocal);
 			f.projection_pushdown = true; // only the columns a query reads are decoded
+			f.get_partition_data = IdocPartitionData; // file order under parallel reading
 			duckdb_compat::AddNamedParameter(f, "filename", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "include_unknown", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "encoding", LogicalType::VARCHAR);
