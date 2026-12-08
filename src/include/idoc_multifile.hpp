@@ -109,6 +109,7 @@ struct IdocUnit {
 struct IdocGlobalState : public GlobalTableFunctionState {
 	vector<std::string> files;
 	vector<IdocUnit> units;            // claimed in order; a unit's index is its batch index
+	idx_t chunk_bits = 31;            // bits of a batch index for the chunk within its unit
 	std::atomic<idx_t> next_file {0}; // the next unit to claim
 	bool lenient = false;
 	bool has_framing_override = false;
@@ -254,6 +255,16 @@ inline unique_ptr<GlobalTableFunctionState> MakeIdocGlobal(ClientContext &contex
 		}
 	}
 	g->max_threads = MaxValue<idx_t>(1, MinValue<idx_t>(g->units.empty() ? 1 : g->units.size(), nthreads));
+	idx_t unit_bits = 0;
+	while ((idx_t(1) << unit_bits) < g->units.size()) {
+		unit_bits++;
+	}
+	if (unit_bits > 33) {
+		throw InvalidInputException("erpl_idoc: %llu files or file ranges in one scan are too many to keep their "
+		                            "order; read them in several scans",
+		                            (unsigned long long)g->units.size());
+	}
+	g->chunk_bits = 43 - unit_bits;
 	return std::move(g);
 }
 
@@ -400,8 +411,21 @@ inline OperatorPartitionData IdocPartitionData(ClientContext &, TableFunctionGet
 	// one batch per chunk, ordered by (unit, chunk): an order-keeping sink (COPY, CREATE TABLE AS)
 	// can then write each chunk as soon as the ones before it are written -- one batch per unit
 	// would make it buffer a whole file's output
+	//
+	// DuckDB requires a batch index below 10^13 (BATCH_INCREMENT): the unit takes as many bits as
+	// the number of units needs, the chunk the rest of 43 bits (2^43 < 10^13) -- 31 bits for a
+	// few thousand files, 19 for 16 million. Shifting the unit by 32 passed the limit from the
+	// ~2,330th file on and DuckDB failed with an internal error.
+	auto &g = input.global_state->Cast<IdocGlobalState>();
 	auto &l = input.local_state->Cast<IdocLocalState>();
-	return OperatorPartitionData((l.current_unit << 32) | (l.unit_chunk++ & 0xFFFFFFFFULL));
+	const idx_t chunk = l.unit_chunk++;
+	if (chunk >= (idx_t(1) << g.chunk_bits)) {
+		throw InvalidInputException("erpl_idoc: %s holds more than %llu chunks of records -- too many to keep file "
+		                            "order with %llu units; read fewer files at once",
+		                            g.files[g.units[l.current_unit].file], (unsigned long long)(idx_t(1) << g.chunk_bits),
+		                            (unsigned long long)g.units.size());
+	}
+	return OperatorPartitionData((l.current_unit << g.chunk_bits) | chunk);
 }
 
 inline void IdocConsume(IdocLocalState &l) {
