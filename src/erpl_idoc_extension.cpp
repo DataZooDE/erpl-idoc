@@ -76,6 +76,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterIdocDecodeFunctions(loader);
 	RegisterIdocCopyFunction(loader);
 	RegisterIdocMacros(loader);
+	RegisterIdocValidateFunctions(loader);
 	RegisterIdocDictFunctions(loader);
 	RegisterIdocXmlFunctions(loader);
 

@@ -1,0 +1,54 @@
+# name: test/sql/idoc_validate_memory.test
+# description: sap_idoc_validate holds one IDoc at a time, not the whole input: 100,000 IDocs in a
+#              file validate within a 512 MB memory limit with spilling to disk turned off (the SQL
+#              macro it replaces needed ~18 KB per IDoc, ~1.8 GB here)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE one AS
+SELECT 0 AS record_index, sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                                   mestyp: 'FLIGHTBOOKING_CREATEFROMDAT'}) AS r
+UNION ALL SELECT 1, sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
+UNION ALL SELECT 2, sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+    sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+                            customerid: 42, class: 'Y', agencynum: 55, passname: 'X'}, 'test/fixtures/flight_dict.csv'));
+
+statement ok
+COPY (SELECT r FROM range(100000) t(i), one ORDER BY i, record_index) TO '__TEST_DIR__/v_mem.idoc' (FORMAT sap_idoc);
+
+statement ok
+DROP TABLE one;
+
+statement ok
+SET memory_limit = '512MB';
+
+statement ok
+SET temp_directory = '';
+
+query II
+SELECT count(*), count(*) FILTER (WHERE rule <> 'no_such_rule')
+FROM sap_idoc_validate('__TEST_DIR__/v_mem.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv',
+                       'test/fixtures/flight_dict.csv');
+----
+0	0
+
+# with one planted problem it is still found, once
+statement ok
+RESET memory_limit;
+
+statement ok
+COPY (SELECT r FROM (SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/v_mem.idoc')
+                     UNION ALL SELECT 50000, 1000000000, 'D', sap_idoc_encode_data_record('ZZNOSUCH', '001', 0, 3, 0, 1, ''))
+      t(document_key, record_index, record_type, r) ORDER BY document_key, record_index)
+  TO '__TEST_DIR__/v_mem2.idoc' (FORMAT sap_idoc);
+
+statement ok
+SET memory_limit = '512MB';
+
+query IT
+SELECT document_key, rule FROM sap_idoc_validate('__TEST_DIR__/v_mem2.idoc',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+----
+50000	unknown_segment

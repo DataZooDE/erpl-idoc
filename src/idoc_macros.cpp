@@ -5,6 +5,7 @@
 
 #include "idoc_functions.hpp"
 #include "idoc_doc.hpp"
+#include "idoc_source_sql.hpp"
 #include "duckdb_compat.hpp"
 
 namespace duckdb {
@@ -197,161 +198,6 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     // against the segment structure and the dictionary. One row per problem; empty = sound.
     // A mandatory child is checked under every instance of its parent (or once per document
     // for a top-level segment); data_outside_fields scans SDATA for characters no field covers.
-    {DEFAULT_SCHEMA,
-     "sap_idoc_validate",
-     {"rel", "structure", "dict", nullptr},
-     {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     // document_key restarts in every file (#58): internally an IDoc is numbered by (filename,
-     // document_key), and the findings are mapped back to both at the end.
-     "WITH src AS ( "
-     "  SELECT * FROM query(erpl_idoc_source_sql(rel, true, true)) "
-     "  UNION ALL BY NAME SELECT NULL::VARCHAR AS filename WHERE false), "
-     "recs AS MATERIALIZED ( "
-     "  SELECT dense_rank() OVER (ORDER BY filename NULLS FIRST, document_key) AS document_key, "
-     "         filename AS __file, document_key AS __key, record_index, record_type, raw_record "
-     "  FROM src), "
-     "keys AS MATERIALIZED (SELECT DISTINCT document_key, __file, __key FROM recs), "
-     "ctl AS MATERIALIZED ( "
-     "  SELECT document_key, f.mandt, f.docnum, f.idoctyp, f.cimtyp "
-     "  FROM (SELECT document_key, sap_idoc_control_fields(raw_record, encoding) AS f "
-     "        FROM recs WHERE record_type IN ('C', 'control'))), "
-     "dat AS MATERIALIZED ( "
-     "  SELECT document_key, record_index, f.segnam, f.mandt, f.docnum, f.sdata, "
-     "         TRY_CAST(trim(f.segnum) AS INTEGER) AS segnum, TRY_CAST(trim(f.psgnum) AS INTEGER) AS psgnum, "
-     "         TRY_CAST(trim(f.hlevel) AS INTEGER) AS hlevel, "
-     "         row_number() OVER (PARTITION BY document_key ORDER BY record_index) AS pos "
-     "  FROM (SELECT document_key, record_index, sap_idoc_data_fields(raw_record, encoding) AS f "
-     "        FROM recs WHERE record_type IN ('D', 'data'))), "
-     "st AS MATERIALIZED ( "
-     "  SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
-     "         CAST(mandatory AS BOOLEAN) AS mandatory, CAST(occmin AS BIGINT) AS occmin, "
-     "         CAST(occmax AS BIGINT) AS occmax, coalesce(idoctyp, '') AS idoctyp, coalesce(cimtyp, '') AS cimtyp "
-     "  FROM query(erpl_idoc_source_sql(structure, false))), "
-     "types AS (SELECT DISTINCT idoctyp, cimtyp FROM st), "
-     "dict AS MATERIALIZED ( "
-     "  SELECT d.segnam, d.field_name, CAST(d.\"offset\" AS INTEGER) AS off, CAST(d.length AS INTEGER) AS len, "
-     "         upper(coalesce(d.datatype, '')) AS datatype, TRY_CAST(d.decimals AS INTEGER) AS decimals "
-     "  FROM (SELECT * FROM query(erpl_idoc_source_sql(dict, false)) UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d), "
-     "docs AS MATERIALIZED (SELECT DISTINCT document_key FROM recs), "
-     "j AS MATERIALIZED (SELECT dat.*, st.parseg, st.hlevel AS st_hlevel, st.occmax, st.segnam IS NOT NULL AS known "
-     "      FROM dat LEFT JOIN st USING (segnam)), "
-     "vals AS MATERIALIZED ( "
-     "  SELECT j.document_key, j.segnum, j.segnam, d.field_name, d.datatype, d.decimals, "
-     "         trim(substr(j.sdata, d.off + 1, d.len)) AS v, substr(j.sdata, d.off + 1, d.len) AS raw_v "
-     "  FROM j JOIN dict d USING (segnam)), "
-     "child_n AS MATERIALIZED ( "
-     "  SELECT document_key, segnam, psgnum, count(*) AS n FROM dat WHERE psgnum IS NOT NULL GROUP BY ALL "
-     "  UNION ALL SELECT document_key, segnam, -1, count(*) FROM dat GROUP BY ALL), "
-     // #68: the stretches of SDATA no field covers, per segment -- a few per segment, instead of
-     // testing all 1000 positions of every record. A segment without fields is one gap.
-     "gaps AS MATERIALIZED ( "
-     "  SELECT segnam, prev_end AS g_off, off - prev_end AS g_len "
-     "  FROM (SELECT segnam, off, coalesce(max(off + len) OVER (PARTITION BY segnam ORDER BY off, len "
-     "                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prev_end FROM dict) "
-     "  WHERE off > prev_end "
-     "  UNION ALL SELECT segnam, max(off + len), 1000 - max(off + len) FROM dict GROUP BY segnam "
-     "            HAVING max(off + len) < 1000 "
-     "  UNION ALL SELECT segnam, 0, 1000 FROM st WHERE segnam NOT IN (SELECT segnam FROM dict)), "
-     "problems AS ( "
-     "  SELECT document_key, segnum, segnam, NULL AS field_name, 'unknown_segment' AS rule, "
-     "         'segment ' || segnam || ' is not in the structure' AS message "
-     "  FROM j WHERE NOT known "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, NULL, 'wrong_hlevel', "
-     "         'HLEVEL ' || hlevel || ', the structure says ' || st_hlevel "
-     "  FROM j WHERE known AND hlevel IS DISTINCT FROM st_hlevel "
-     "  UNION ALL "
-     "  SELECT c.document_key, c.segnum, c.segnam, NULL, 'wrong_parent', "
-     "         CASE WHEN c.parseg = '' THEN 'PSGNUM ' || c.psgnum || ', but ' || c.segnam || ' has no parent' "
-     "              ELSE 'PSGNUM ' || coalesce(c.psgnum::VARCHAR, '?') || ' is ' || coalesce(p.segnam, 'no segment') || "
-     "                   ', the parent must be ' || c.parseg END "
-     "  FROM j c LEFT JOIN dat p ON p.document_key = c.document_key AND p.segnum = c.psgnum "
-     "  WHERE c.known AND CASE WHEN c.parseg = '' THEN coalesce(c.psgnum, 0) <> 0 "
-     "                         ELSE p.segnam IS DISTINCT FROM c.parseg END "
-     "  UNION ALL "
-     "  SELECT document_key, max(segnum), segnam, NULL, 'too_many', "
-     "         count(*) || ' x ' || segnam || CASE WHEN any_value(parseg) = '' THEN ' in one IDoc' "
-     "                                             ELSE ' under one ' || any_value(parseg) END "
-     "         || ', at most ' || any_value(occmax) "
-     "  FROM j WHERE known GROUP BY document_key, psgnum, segnam HAVING count(*) > any_value(occmax) "
-     "  UNION ALL "
-     // #68: counted once, not by a correlated subquery per segment instance; psgnum -1 counts
-     // a top-level segment anywhere in its IDoc
-     "  SELECT inst.document_key, NULL, ch.segnam, NULL, 'mandatory_missing', "
-     "         'mandatory segment ' || ch.segnam || ' is missing' || "
-     "         CASE WHEN ch.parseg = '' THEN '' ELSE ' under ' || ch.parseg || ' #' || inst.segnum END "
-     "  FROM (SELECT document_key, segnam, segnum FROM dat "
-     "        UNION ALL SELECT document_key, '', 0 FROM docs) inst "
-     "  JOIN st ch ON ch.parseg = inst.segnam AND ch.mandatory "
-     "  LEFT JOIN child_n cn ON cn.document_key = inst.document_key AND cn.segnam = ch.segnam "
-     "                      AND cn.psgnum = CASE WHEN ch.parseg = '' THEN -1 ELSE inst.segnum END "
-     "  WHERE coalesce(cn.n, 0) < greatest(ch.occmin, 1) "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, NULL, 'segnum_not_canonical', "
-     "         'SEGNUM ' || coalesce(segnum::VARCHAR, '?') || ' at position ' || pos "
-     "  FROM dat WHERE segnum IS DISTINCT FROM pos "
-     "  UNION ALL "
-     "  SELECT d.document_key, d.segnum, d.segnam, NULL, 'docnum_mismatch', "
-     "         'DOCNUM ' || d.docnum || CASE WHEN trim(c.docnum) = '' THEN ', the control record''s is blank' "
-     "                                      ELSE ', the control record says ' || c.docnum END "
-     "  FROM dat d JOIN ctl c USING (document_key) "
-     "  WHERE ltrim(trim(d.docnum), '0') <> ltrim(trim(c.docnum), '0') "
-     "  UNION ALL "
-     "  SELECT d.document_key, d.segnum, d.segnam, NULL, 'mandt_mismatch', "
-     "         'MANDT ' || d.mandt || ', the control record says ' || c.mandt "
-     "  FROM dat d JOIN ctl c USING (document_key) WHERE d.mandt <> c.mandt "
-     "  UNION ALL "
-     "  SELECT c.document_key, NULL, NULL, NULL, 'idoctyp_mismatch', "
-     "         'IDOCTYP ' || c.idoctyp || ', the structure is for ' || (SELECT string_agg(DISTINCT idoctyp, ',') FROM types) "
-     "  FROM ctl c WHERE (SELECT count(*) FROM types) > 0 AND c.idoctyp NOT IN (SELECT idoctyp FROM types) "
-     "  UNION ALL "
-     "  SELECT c.document_key, NULL, NULL, NULL, 'cimtyp_mismatch', "
-     "         'CIMTYP ' || c.cimtyp || ', the structure is for ' || (SELECT string_agg(DISTINCT cimtyp, ',') FROM types) "
-     "  FROM ctl c WHERE (SELECT count(*) FROM types) > 0 AND c.cimtyp NOT IN (SELECT cimtyp FROM types) "
-     "  UNION ALL "
-     "  SELECT document_key, NULL, NULL, NULL, 'no_control_record', 'the document has no control record' "
-     "  FROM docs WHERE document_key NOT IN (SELECT document_key FROM ctl) "
-     // #64: a join fan-out in the control-record SELECT; COPY would write an extra, empty IDoc
-     "  UNION ALL "
-     "  SELECT document_key, NULL, NULL, NULL, 'duplicate_control_record', "
-     "         count(*) || ' control records; an IDoc has exactly one' "
-     "  FROM ctl GROUP BY document_key HAVING count(*) > 1 "
-     "  UNION ALL "
-     "  SELECT document_key, NULL, NULL, NULL, 'no_data_records', 'the IDoc has a control record but no segments' "
-     "  FROM ctl WHERE document_key NOT IN (SELECT document_key FROM dat) GROUP BY document_key "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, field_name, 'numc_invalid', '''' || raw_v || ''' is not a NUMC value (digits across the whole field)' "
-     "  FROM vals WHERE datatype = 'NUMC' AND v <> '' AND NOT regexp_full_match(raw_v, '[0-9]+') "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, field_name, 'dats_invalid', '''' || v || ''' is not a date (YYYYMMDD)' "
-     "  FROM vals WHERE datatype = 'DATS' AND v <> '' AND v <> '00000000' "
-     "    AND (NOT regexp_full_match(v, '[0-9]{8}') OR try_strptime(v, '%Y%m%d') IS NULL) "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, field_name, 'tims_invalid', '''' || v || ''' is not a time (HHMMSS)' "
-     "  FROM vals WHERE datatype = 'TIMS' AND v <> '' "
-     "    AND (NOT regexp_full_match(v, '[0-9]{6}') OR try_strptime(v, '%H%M%S') IS NULL) "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, field_name, 'dec_invalid', "
-     "         '''' || v || CASE WHEN regexp_full_match(v, '[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)-?') "
-     "                          THEN ''' has more than ' || decimals || ' decimals' "
-     "                          WHEN contains(v, ',') "
-     "                          THEN ''' is not a number: SAP writes a decimal point and no thousands separators' "
-     "                          ELSE ''' is not a number' END "
-     "  FROM vals WHERE datatype IN ('DEC', 'CURR', 'QUAN') AND v <> '' "
-     "    AND (NOT regexp_full_match(v, '[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)-?') "
-     "         OR (decimals IS NOT NULL AND length(regexp_extract(v, '\\.([0-9]*)', 1)) > decimals)) "
-     "  UNION ALL "
-     "  SELECT document_key, segnum, segnam, NULL, 'data_outside_fields', "
-     "         'non-blank characters at SDATA position ' || min(g_off + length(x) - length(ltrim(x, ' ')) + 1) "
-     "         || ' outside every field' "
-     "  FROM (SELECT j.document_key, j.segnum, j.segnam, g.g_off, substr(j.sdata, g.g_off + 1, g.g_len) AS x "
-     "        FROM j JOIN gaps g USING (segnam) WHERE j.known) "
-     "  WHERE ltrim(x, ' ') <> '' "
-     "  GROUP BY document_key, segnum, segnam) "
-     "SELECT k.__file AS filename, k.__key AS document_key, p.segnum, p.segnam, p.field_name, p.rule, "
-     "       CASE WHEN p.rule = 'no_data_records' THEN 'warning' ELSE 'error' END AS severity, p.message "
-     "FROM problems p JOIN keys k USING (document_key) "
-     "ORDER BY k.__file NULLS FIRST, k.__key, p.segnum NULLS FIRST, p.rule "},
     // #41: EDIDC, one row per IDoc.
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_control",
@@ -476,59 +322,6 @@ FunctionDescription MacroDoc(string description, vector<string> examples) {
 // so a LIST argument failed in lower(VARCHAR[]).
 namespace {
 
-std::string SqlQuote(const std::string &s) {
-	std::string out = "'";
-	for (char c : s) {
-		out += c;
-		if (c == '\'') {
-			out += '\'';
-		}
-	}
-	return out + "'";
-}
-
-bool EndsWithCI(const std::string &s, const char *suffix) {
-	auto n = strlen(suffix);
-	return s.size() >= n && StringUtil::CIEquals(s.substr(s.size() - n), suffix);
-}
-
-std::string SourceSql(const Value &src, bool records, bool filename) {
-	const std::string raw_opts = filename ? ", filename := true)" : ")";
-	if (src.type().id() == LogicalTypeId::LIST) {
-		if (!records) {
-			throw InvalidInputException("erpl_idoc: a LIST of paths is only for IDoc files; give one file "
-			                            "or table here");
-		}
-		std::string list = "[";
-		for (auto &c : ListValue::GetChildren(src)) {
-			if (c.IsNull()) {
-				throw InvalidInputException("erpl_idoc: the LIST of paths holds a NULL");
-			}
-			list += (list.size() > 1 ? ", " : "") + SqlQuote(c.ToString());
-		}
-		return "SELECT * FROM sap_idoc_read_raw(" + list + "]" + raw_opts;
-	}
-	auto s = src.ToString();
-	auto q = SqlQuote(s);
-	if (EndsWithCI(s, ".csv") || EndsWithCI(s, ".csv.gz") || EndsWithCI(s, ".tsv")) {
-		return "SELECT * FROM read_csv_auto(" + q + ")";
-	}
-	if (EndsWithCI(s, ".parquet")) {
-		return "SELECT * FROM read_parquet(" + q + ")";
-	}
-	if (EndsWithCI(s, ".json")) {
-		return "SELECT * FROM read_json_auto(" + q + ")";
-	}
-	if (records && (s.find('/') != std::string::npos || s.find('*') != std::string::npos || EndsWithCI(s, ".idoc") ||
-	                EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat"))) {
-		return "SELECT * FROM sap_idoc_read_raw(" + q + raw_opts;
-	}
-	if (s.find('/') != std::string::npos) {
-		return "SELECT * FROM read_csv_auto(" + q + ")";
-	}
-	return "SELECT * FROM " + s;
-}
-
 void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	for (idx_t row = 0; row < args.size(); row++) {
 		auto src = args.data[0].GetValue(row);
@@ -606,13 +399,6 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "sap_idoc_read_raw: document_key, record_type, raw_record -- e.g. records built in SQL, or EDID4 "
 	    "rows from sap_idoc_sap_records) into the long rows sap_idoc_read_fields returns: document_key, "
 	    "segnum, psgnum, hlevel, segnam, field_pos, field_name, datatype, value. encoding as for the readers.",
-	    "Validate IDoc records before sending: rel is an IDoc file or a table with the shape of "
-	    "sap_idoc_read_raw, checked against the segment structure (sap_idoc_structure) and the dictionary. "
-	    "One row per problem -- document_key, segnum, segnam, field_name, rule, severity, message -- empty "
-	    "means sound. Rules: unknown_segment, wrong_parent, wrong_hlevel, too_many, mandatory_missing, "
-	    "segnum_not_canonical, docnum_mismatch, mandt_mismatch, idoctyp_mismatch, cimtyp_mismatch, "
-	    "no_control_record, duplicate_control_record, no_data_records (a warning), numc_invalid, dats_invalid, tims_invalid, dec_invalid, data_outside_fields. "
-	    "Business rules are SQL joins of your own. Offline.",
 	    "Read IDoc control records from SAP (EDIDC) over erpl_rfc: docnum, status, mestyp, idoctyp, cimtyp, "
 	    "direct, mandt, partners and ports, credat/cretim, upddat/updtim (DATE/TIME) and arckey, for one "
 	    "sap_idoc_sap_filter. Use since/exclusive with the high-water mark of upddat + updtim (SAP stamps it in "
@@ -639,7 +425,6 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "SELECT * FROM sap_idoc_structure_validate('flight.structure.parquet');",
 	    "SELECT * FROM sap_idoc_number('segments', 'flight.structure.parquet');",
 	    "SELECT * FROM sap_idoc_decode_fields('stored_records', 'flight.dict.parquet');",
-	    "SELECT * FROM sap_idoc_validate('outbound', 'flight.structure.parquet', 'flight.dict.parquet');",
 	    "SELECT * FROM sap_idoc_sap_control(sap_idoc_sap_filter(mestyp := 'ORDERS', since := TIMESTAMP "
 	    "'2026-12-01 00:00:00'));",
 	    "SELECT docnum, status, message FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '42', "
