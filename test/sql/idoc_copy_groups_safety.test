@@ -1,0 +1,109 @@
+# name: test/sql/idoc_copy_groups_safety.test
+# description: the grouped COPY (file_column) with several IDocs per file, ordered by more than one
+#              column; its spool is its own; and a COPY that fails publishes nothing
+#              (crew review of the release candidate)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# two IDocs in one file: record_index restarts in every IDoc, so ordering by it alone would put
+# both control records first. order_column takes several columns.
+statement ok
+CREATE TABLE recs AS
+SELECT d AS document_key, r.record_index, r.raw_record
+FROM range(1, 3) t(d), sap_idoc_read_raw('test/fixtures/flight.idoc') r;
+
+statement ok
+CREATE TABLE shuffled AS SELECT * FROM recs ORDER BY hash(document_key * 1000 + record_index);
+
+statement ok
+COPY (SELECT 'both.idoc' AS file, document_key, record_index, raw_record FROM shuffled)
+  TO '__TEST_DIR__/multi' (FORMAT sap_idoc, file_column 'file', order_column (document_key, record_index));
+
+statement ok
+COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index) TO '__TEST_DIR__/both_ref.idoc' (FORMAT sap_idoc);
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/multi/both.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/both_ref.idoc'));
+----
+true
+
+# the same as one string
+statement ok
+COPY (SELECT 'both.idoc' AS file, document_key, record_index, raw_record FROM shuffled)
+  TO '__TEST_DIR__/multi2' (FORMAT sap_idoc, file_column 'file', order_column 'document_key, record_index');
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/multi2/both.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/both_ref.idoc'));
+----
+true
+
+query I
+SELECT count(*) FROM sap_idoc_read_control('__TEST_DIR__/multi/both.idoc');
+----
+2
+
+statement error
+COPY (SELECT 'x.idoc' AS file, document_key, raw_record FROM recs)
+  TO '__TEST_DIR__/multi3' (FORMAT sap_idoc, file_column 'file', order_column (document_key, nope));
+----
+nope
+
+# the spool is this COPY's own: something named like it in the target directory survives
+statement ok
+COPY (SELECT 'a.idoc' AS file, raw_record FROM recs WHERE document_key = 1) TO '__TEST_DIR__/own' (FORMAT sap_idoc, file_column 'file');
+
+statement ok
+COPY (SELECT 42 AS keep) TO '__TEST_DIR__/own/.erpl_idoc_spool' (FORMAT csv);
+
+statement ok
+COPY (SELECT 'b.idoc' AS file, raw_record FROM recs WHERE document_key = 1) TO '__TEST_DIR__/own' (FORMAT sap_idoc, file_column 'file');
+
+query I
+SELECT count(*) FROM read_csv('__TEST_DIR__/own/.erpl_idoc_spool', header := true) WHERE keep = 42;
+----
+1
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/own/*.idoc');
+----
+2
+
+# a COPY that fails publishes nothing: a file name taken by a directory fails it after every file
+# was written -- none of them is renamed into place, and no temporary file or spool is left
+statement ok
+COPY (SELECT 'seed.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/fail' (FORMAT sap_idoc, file_column 'file');
+
+statement ok
+COPY (SELECT 'inner.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/fail/taken.idoc' (FORMAT sap_idoc, file_column 'file');
+
+statement error
+COPY (SELECT CASE WHEN document_key = 1 THEN 'first.idoc' ELSE 'taken.idoc' END AS file, raw_record FROM recs)
+  TO '__TEST_DIR__/fail' (FORMAT sap_idoc, file_column 'file');
+----
+taken.idoc
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/fail/first.idoc*');
+----
+0
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/fail/*.tmp');
+----
+0
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/fail/.erpl_idoc_spool*');
+----
+0
+
+# the files the COPY wrote leave no temporary files either
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/multi/*');
+----
+1
