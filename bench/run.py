@@ -69,6 +69,8 @@ SCENARIOS = {
         ("decoders", "s3_decoders.sql", lambda o: f"{o['idocs']} {2 * o['idocs']} {o['idocs']}", None),
         ("roundtrip", "s3_roundtrip.sql", lambda o: "written",
          lambda d: files_equal(os.path.join(d, "export.idoc"), os.path.join(d, "roundtrip.idoc"))),
+        ("xml_read", "s3_xml_read.sql", lambda o: f"{o['idocs']} {o['per_name']['Müller, Jörg']}", None),
+        ("xml_records", "s3_xml_records.sql", lambda o: f"{o['idocs']} {o['per_name']['Müller, Jörg']}", None),
     ],
 }
 

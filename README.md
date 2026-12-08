@@ -397,7 +397,8 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   `sap_idoc_sap_records` instead);
 - X12/EDIFACT conversion;
 - business-rule validation, which stays SQL of your own;
-- globs and streaming for the **XML** functions (one file at a time, in memory).
+- globs for the **XML** functions (one file per call; each file is read one IDoc at a time, so
+  its size does not matter).
 
 **Good to know:**
 - SAP's file port writes one record per line, each data record only as long as its segment

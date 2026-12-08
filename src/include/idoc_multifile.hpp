@@ -86,56 +86,13 @@ inline bool IdocLooksLikeXml(const std::string &data) {
 	return false;
 }
 
-// Build a control-only ParsedIdoc from an IDoc-XML image (no dictionary needed).
-inline erpl_idoc::ParsedIdoc IdocParseXmlControl(const std::string &xml) {
-	erpl_idoc::ParsedIdoc parsed;
-	parsed.framing = erpl_idoc::Framing::FIXED;
-	auto idocs = erpl_idoc::ParseIdocXml(xml);
-	int64_t dk = 0, idx = 0;
-	for (auto &idoc : idocs) {
-		dk++;
-		std::vector<std::string> vals;
-		for (auto &f : erpl_idoc::EDI_DC40_FIELDS) {
-			vals.push_back(erpl_idoc::XmlFieldValue(idoc.control, f.name));
-		}
-		parsed.records.push_back(erpl_idoc::IdocRecord {dk, idx++, true, erpl_idoc::EncodeControl(vals)});
+// The control record of one IDoc-XML document (no dictionary needed): document k is record k-1.
+inline erpl_idoc::IdocRecord IdocXmlControlRecord(const erpl_idoc::XmlIdoc &idoc, int64_t document_key) {
+	std::vector<std::string> vals;
+	for (auto &f : erpl_idoc::EDI_DC40_FIELDS) {
+		vals.push_back(erpl_idoc::XmlFieldValue(idoc.control, f.name));
 	}
-	return parsed;
-}
-
-// Read + parse one file (flat, or IDoc-XML control when allow_xml_control).
-inline erpl_idoc::ParsedIdoc IdocParseFile(ClientContext &context, const std::string &path, bool lenient,
-                                           bool has_override, erpl_idoc::Framing framing_override,
-                                           bool allow_xml_control) {
-	auto data = IdocReadWholeFile(context, path);
-	if (IdocLooksLikeXml(data)) {
-		if (!allow_xml_control) {
-			throw InvalidInputException("'%s' is IDoc-XML: use sap_idoc_read_xml(...) or sap_idoc_xml_to_records(...); "
-			                            "this function operates on the flat form.",
-			                            path);
-		}
-		return IdocParseXmlControl(data);
-	}
-	if (lenient) {
-		return erpl_idoc::ParseImageLenient(data);
-	}
-	auto fr = has_override ? framing_override : erpl_idoc::DetectFraming(data);
-	return erpl_idoc::ParseImage(data, fr);
-}
-
-// Read the rest of an open file handle into a string (used only for the whole-file
-// IDoc-XML control path, which tinyxml cannot stream).
-inline std::string IdocReadRemaining(FileHandle &handle) {
-	std::string out;
-	char tmp[8192];
-	for (;;) {
-		auto n = handle.Read(reinterpret_cast<void *>(tmp), sizeof(tmp));
-		if (n <= 0) {
-			break;
-		}
-		out.append(tmp, static_cast<size_t>(n));
-	}
-	return out;
+	return erpl_idoc::IdocRecord {document_key, document_key - 1, true, erpl_idoc::EncodeControl(vals)};
 }
 
 // ---- Parallel, constant-memory scan state -----------------------------------
@@ -167,10 +124,10 @@ struct IdocGlobalState : public GlobalTableFunctionState {
 };
 
 // LOCAL (per-thread) state: streams ONE file at a time in O(record) memory. Holds a
-// flat RecordStreamer, or a materialized record list for the (rare) IDoc-XML control
-// path. `pending`/`field_cursor` let a record's fields span output chunks
-// (sap_idoc_read_fields) without re-reading. Declaration order matters: `streamer`
-// captures `handle`, so it is declared AFTER `handle` and destroyed first.
+// flat RecordStreamer, or an IdocXmlStreamer for the IDoc-XML control path. `pending`/
+// `field_cursor` let a record's fields span output chunks (sap_idoc_read_fields) without
+// re-reading. Declaration order matters: the streamers capture `handle`, so they are
+// declared AFTER it and destroyed first.
 struct IdocLocalState : public LocalTableFunctionState {
 	bool active = false;
 	idx_t current_unit = 0;  // the unit being read
@@ -178,8 +135,8 @@ struct IdocLocalState : public LocalTableFunctionState {
 	std::string current_file;
 	unique_ptr<FileHandle> handle;
 	unique_ptr<erpl_idoc::RecordStreamer> streamer;
-	erpl_idoc::ParsedIdoc xml_parsed;
-	idx_t xml_cursor = 0;
+	unique_ptr<erpl_idoc::IdocXmlStreamer> xml_streamer; // IDoc-XML control path, one IDoc at a time
+	int64_t xml_document_key = 0;
 	bool is_xml = false;
 	erpl_idoc::IdocRecord pending;
 	bool has_pending = false;
@@ -317,7 +274,8 @@ inline bool IdocOpenNextFile(ClientContext &context, IdocGlobalState &g, IdocLoc
 	l.unit_chunk = 0;
 	l.current_file = g.files[unit.file];
 	l.is_xml = false;
-	l.xml_cursor = 0;
+	l.xml_document_key = 0;
+	l.xml_streamer.reset();
 	l.field_cursor = 0;
 	l.has_pending = false;
 	l.streamer.reset();
@@ -357,13 +315,9 @@ inline bool IdocOpenNextFile(ClientContext &context, IdocGlobalState &g, IdocLoc
 			                            "this function operates on the flat form.",
 			                            l.current_file);
 		}
-		l.xml_parsed = IdocParseXmlControl(prefix + IdocReadRemaining(*l.handle));
-		l.is_xml = true;
-		l.active = true;
-		return true;
 	}
 
-	// Flat: a ByteSource that first drains the peeked prefix, then reads from the file.
+	// A ByteSource that first drains the peeked prefix, then reads from the file.
 	auto pre = std::make_shared<std::string>(std::move(prefix));
 	auto pos = std::make_shared<size_t>(0);
 	auto *handle_ptr = l.handle.get();
@@ -378,6 +332,13 @@ inline bool IdocOpenNextFile(ClientContext &context, IdocGlobalState &g, IdocLoc
 		auto r = handle_ptr->Read(reinterpret_cast<void *>(dst), n);
 		return r > 0 ? static_cast<size_t>(r) : 0;
 	};
+	if (IdocLooksLikeXml(*pre)) {
+		// IDoc-XML control records, read one IDoc at a time (perf plan phase 5)
+		l.xml_streamer = make_uniq<erpl_idoc::IdocXmlStreamer>(std::move(src));
+		l.is_xml = true;
+		l.active = true;
+		return true;
+	}
 	if (g.has_framing_override) {
 		l.streamer = make_uniq<erpl_idoc::RecordStreamer>(std::move(src), g.framing_override, g.lenient);
 	} else {
@@ -401,9 +362,10 @@ inline bool IdocPeek(ClientContext &context, IdocGlobalState &g, IdocLocalState 
 		}
 		bool got;
 		if (l.is_xml) {
-			got = l.xml_cursor < l.xml_parsed.records.size();
+			erpl_idoc::XmlIdoc idoc;
+			got = l.xml_streamer->Next(idoc);
 			if (got) {
-				l.pending = l.xml_parsed.records[l.xml_cursor++];
+				l.pending = IdocXmlControlRecord(idoc, ++l.xml_document_key);
 			}
 		} else {
 			// #66: a framing error names its file -- among a glob of files nobody could tell which
