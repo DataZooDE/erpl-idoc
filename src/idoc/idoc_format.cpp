@@ -80,19 +80,35 @@ Framing DetectFraming(const std::string &data) {
 // header stays an error.
 // A UTF-8 file of a Unicode SAP counts that width in characters (#45; w43_utf8.idoc): such a line
 // is padded to 1063 characters. A line of exactly 1063 bytes is a full record already.
-static void PadShortDataRecord(std::string &line) {
+// Returns the line's character count after padding (Utf8MultibyteChars: npos when not multi-byte
+// UTF-8), or kWidthUnknown when it did not need to measure -- so the width check below does not
+// measure again (perf plan phase 4: these scans dominated reading and writing UTF-8 files).
+static const size_t kWidthUnknown = std::string::npos - 1;
+
+static size_t PadShortDataRecord(std::string &line) {
 	if (IsControlRecord(line) || line.size() == DATA_RECORD_LEN) {
-		return;
+		return kWidthUnknown;
 	}
-	auto width = TextWidth(line);
+	auto multibyte = Utf8MultibyteChars(line);
+	auto width = multibyte == std::string::npos ? line.size() : multibyte;
 	if (width < DATA_RECORD_LEN && width >= DATA_HEADER_LEN) {
 		line.append(DATA_RECORD_LEN - width, ' ');
+		if (multibyte != std::string::npos) {
+			multibyte += DATA_RECORD_LEN - width;
+		}
 	}
+	return multibyte;
 }
 
 // A line-framed record has its full width in bytes or, in multi-byte UTF-8, in characters.
-static bool HasRecordWidth(const std::string &line, size_t expected) {
-	return line.size() == expected || (IsCharWidth(line, expected) && TextWidth(line) == expected);
+static bool HasRecordWidth(const std::string &line, size_t expected, size_t multibyte = kWidthUnknown) {
+	if (line.size() == expected) {
+		return true;
+	}
+	if (multibyte == kWidthUnknown) {
+		multibyte = Utf8MultibyteChars(line);
+	}
+	return multibyte != std::string::npos && multibyte == expected;
 }
 
 std::vector<std::string> SplitRecords(const std::string &data, Framing framing) {
@@ -122,11 +138,11 @@ std::vector<std::string> SplitRecords(const std::string &data, Framing framing) 
 		if (framing == Framing::TERMINATED_CRLF && !line.empty() && line.back() == '\r') {
 			line.pop_back();
 		}
-		PadShortDataRecord(line);
+		const size_t line_width = PadShortDataRecord(line);
 		// Validate record geometry so malformed terminated records fail early with a
 		// clear error rather than surfacing as bad rows downstream.
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-		if (!HasRecordWidth(line, expected)) {
+		if (!HasRecordWidth(line, expected, line_width)) {
 			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(out.size()) +
 			                         ": got " + std::to_string(line.size()) + " bytes, expected " +
 			                         std::to_string(expected));
@@ -218,6 +234,18 @@ std::string SliceField(const std::string &s, size_t nominal, size_t offset, size
 	}
 	size_t start = Utf8BytePos(s, 0, offset);
 	return s.substr(start, Utf8BytePos(s, start, length) - start);
+}
+
+std::string FitWidthKnown(const std::string &s, size_t width, size_t chars) {
+	if (chars == std::string::npos) {
+		std::string out = s.substr(0, width);
+		out.resize(width, ' ');
+		return out;
+	}
+	if (chars >= width) {
+		return s.substr(0, Utf8BytePos(s, 0, width));
+	}
+	return s + std::string(width - chars, ' ');
 }
 
 std::string FitWidth(const std::string &s, size_t width) {
@@ -619,10 +647,10 @@ bool RecordStreamer::Next(IdocRecord &out) {
 		if (line.empty()) {
 			return false;
 		}
-		PadShortDataRecord(line);
+		const size_t line_width = PadShortDataRecord(line);
 		if (!lenient_) {
 			size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-			if (!HasRecordWidth(line, expected)) {
+			if (!HasRecordWidth(line, expected, line_width)) {
 				throw std::runtime_error("malformed terminated IDoc record: got " + std::to_string(line.size()) +
 				                         " bytes, expected " + std::to_string(expected));
 			}
@@ -638,10 +666,10 @@ bool RecordStreamer::Next(IdocRecord &out) {
 	if (line.empty()) {
 		continue;
 	}
-	PadShortDataRecord(line);
+	const size_t line_width = PadShortDataRecord(line);
 	if (!lenient_) {
 		size_t expected = IsControlRecord(line) ? CONTROL_RECORD_LEN : DATA_RECORD_LEN;
-		if (!HasRecordWidth(line, expected)) {
+		if (!HasRecordWidth(line, expected, line_width)) {
 			throw std::runtime_error("malformed terminated IDoc record #" + std::to_string(record_index_) + " (byte " +
 			                         std::to_string(offset_ - nl - 1) + "): got " + std::to_string(line.size()) +
 			                         " bytes, expected " + std::to_string(expected));
@@ -819,10 +847,47 @@ std::string EncodeSdata(const std::vector<int64_t> &offsets, const std::vector<i
 	if (offsets.size() != lengths.size() || offsets.size() != values.size()) {
 		throw std::runtime_error("EncodeSdata: offsets/lengths/values length mismatch");
 	}
-	// One cell per character position: a value is placed by character (#45), so a two-byte
-	// UTF-8 'ü' takes one position, as in a Unicode SAP. A value that is not UTF-8 (latin-1
-	// bytes) is placed byte by byte, as before.
-	std::vector<std::string> cells(SDATA_LEN, " ");
+	// One slot per character position: a value is placed by character (#45), so a two-byte UTF-8
+	// 'ü' takes one position, as in a Unicode SAP. A value that is not UTF-8 (latin-1 bytes) is
+	// placed byte by byte. Slots hold up to 4 bytes each, so nothing is allocated per position
+	// (perf plan phase 4: a vector of 1000 strings per segment dominated encoding).
+	// All-ASCII values (the usual case): fields are copied straight into a blank SDATA.
+	bool ascii = true;
+	for (size_t i = 0; ascii && i < values.size(); i++) {
+		for (unsigned char c : values[i]) {
+			if (c >= 0x80) {
+				ascii = false;
+				break;
+			}
+		}
+	}
+	if (ascii) {
+		std::string sdata(SDATA_LEN, ' ');
+		for (size_t i = 0; i < offsets.size(); i++) {
+			if (offsets[i] < 0 || lengths[i] < 0 || offsets[i] > static_cast<int64_t>(SDATA_LEN) ||
+			    lengths[i] > static_cast<int64_t>(SDATA_LEN) - offsets[i]) {
+				throw std::runtime_error("EncodeSdata: field at offset " + std::to_string(offsets[i]) +
+				                         " length " + std::to_string(lengths[i]) + " exceeds SDATA bounds");
+			}
+			auto n = std::min<size_t>(values[i].size(), static_cast<size_t>(lengths[i]));
+			memcpy(&sdata[static_cast<size_t>(offsets[i])], values[i].data(), n);
+			// a shorter value leaves the field's rest blank; a field written twice is overwritten
+			if (n < static_cast<size_t>(lengths[i])) {
+				memset(&sdata[static_cast<size_t>(offsets[i]) + n], ' ', static_cast<size_t>(lengths[i]) - n);
+			}
+		}
+		return sdata;
+	}
+	struct Slot {
+		char b[4];
+		uint8_t n;
+	};
+	Slot slots[SDATA_LEN];
+	bool wide = false;
+	for (size_t i = 0; i < SDATA_LEN; i++) {
+		slots[i].b[0] = ' ';
+		slots[i].n = 1;
+	}
 	for (size_t i = 0; i < offsets.size(); i++) {
 		// Overflow-safe bounds test (never form offset+length on int64 inputs).
 		if (offsets[i] < 0 || lengths[i] < 0 || offsets[i] > static_cast<int64_t>(SDATA_LEN) ||
@@ -834,20 +899,31 @@ std::string EncodeSdata(const std::vector<int64_t> &offsets, const std::vector<i
 		const bool utf8 = Utf8MultibyteChars(v) != std::string::npos;
 		size_t pos = 0;
 		for (size_t k = 0; k < static_cast<size_t>(lengths[i]); k++) {
-			std::string cell = " ";
+			auto &slot = slots[static_cast<size_t>(offsets[i]) + k];
 			if (pos < v.size()) {
 				size_t next = utf8 ? Utf8BytePos(v, pos, 1) : pos + 1;
-				cell = v.substr(pos, next - pos);
+				size_t n = std::min<size_t>(next - pos, 4);
+				memcpy(slot.b, v.data() + pos, n);
+				slot.n = static_cast<uint8_t>(n);
+				wide |= n > 1;
 				pos = next;
+			} else {
+				slot.b[0] = ' ';
+				slot.n = 1;
 			}
-			cells[static_cast<size_t>(offsets[i]) + k] = std::move(cell);
 		}
 	}
-	std::string sdata;
-	sdata.reserve(SDATA_LEN);
-	for (auto &c : cells) {
-		sdata += c;
+	size_t total = 0;
+	for (size_t i = 0; i < SDATA_LEN; i++) {
+		total += slots[i].n;
 	}
+	std::string sdata(total, ' ');
+	char *w = &sdata[0];
+	for (size_t i = 0; i < SDATA_LEN; i++) {
+		memcpy(w, slots[i].b, slots[i].n);
+		w += slots[i].n;
+	}
+	(void)wide;
 	return sdata;
 }
 

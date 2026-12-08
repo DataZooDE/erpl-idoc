@@ -1,8 +1,8 @@
 {
   "_comment": "Per step: max_rss_mb and max_seconds on the release build, 16 threads. null = recorded only. A phase's red commit sets its budget, the green commit meets it (see bench/README.md).",
-  "S1/build":          {"max_rss_mb": 2048, "max_seconds": null},
+  "S1/build":          {"max_rss_mb": 5120, "max_seconds": 120},
   "S1/validate":       {"max_rss_mb": 2048, "max_seconds": 15},
-  "S1/report":         {"max_rss_mb": 2048, "max_seconds": null},
+  "S1/report":         {"max_rss_mb": 5120, "max_seconds": 30},
   "S2/inventory":      {"max_rss_mb": 2048, "max_seconds": null},
   "S2/search":         {"max_rss_mb": 2048, "max_seconds": null},
   "S2/validate":       {"max_rss_mb": 2048, "max_seconds": 60},

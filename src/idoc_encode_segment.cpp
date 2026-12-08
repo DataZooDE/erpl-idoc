@@ -23,6 +23,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include "duckdb_compat.hpp"
+#include "duckdb_compat/struct_vector.hpp"
 #include "erpl_idoc_banner.hpp"
 #include "idoc_dict_source.hpp"
 #include "idoc_doc.hpp"
@@ -280,27 +281,38 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 
 void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &bind = idoc_compat::BindData(state)->Cast<EncodeSegmentBindData>();
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::vector<int64_t> offsets, lengths;
-		std::vector<std::string> values;
-		auto structv = args.data[1].GetValue(row);
-		if (!structv.IsNull()) {
-			auto &children = StructValue::GetChildren(structv);
-			for (idx_t i = 0; i < children.size(); i++) {
+	const idx_t count = args.size();
+	// the STRUCT is flattened once per chunk and read field by field from its children, instead of
+	// a STRUCT Value per row (perf plan phase 4)
+	const bool constant = count == 1 && args.AllConstant();
+	auto &values_vec = args.data[1];
+	values_vec.Flatten(count);
+	auto &entries = StructVector::GetEntries(values_vec);
+	auto &validity = FlatVector::Validity(values_vec);
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto out = duckdb_compat::FlatData<string_t>(result);
+	std::vector<int64_t> offsets, lengths;
+	std::vector<std::string> values;
+	for (idx_t row = 0; row < count; row++) {
+		offsets.clear();
+		lengths.clear();
+		values.clear();
+		if (validity.RowIsValid(row)) {
+			for (idx_t i = 0; i < bind.rules.size(); i++) {
 				auto &rule = bind.rules[i];
-				auto text = FormatValue(bind.segnam, rule, children[i]);
+				auto text = FormatValue(bind.segnam, rule, duckdb_compat::StructChild(entries[i]).GetValue(row));
 				RejectControlChars(bind.segnam, rule, text);
 				if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
 					TooLong(bind.segnam, rule, text);
 				}
 				offsets.push_back(rule.offset);
 				lengths.push_back(rule.length);
-				values.push_back(text);
+				values.push_back(std::move(text));
 			}
 		}
-		result.SetValue(row, Value(erpl_idoc::EncodeSdata(offsets, lengths, values)));
+		out[row] = StringVector::AddString(result, erpl_idoc::EncodeSdata(offsets, lengths, values));
 	}
-	if (args.size() == 1) {
+	if (constant) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
 }
