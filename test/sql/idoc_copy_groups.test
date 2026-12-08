@@ -1,0 +1,96 @@
+# name: test/sql/idoc_copy_groups.test
+# description: one COPY writes one file per group (#69, perf plan phase 4): file_column names each
+#              record's file, order_column orders the records within it -- the input needs no sort,
+#              and every file equals what a COPY of that group alone writes
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# three documents with 1-3 passengers, their records shuffled and interleaved
+statement ok
+CREATE TABLE recs AS
+SELECT d AS document_key, r.record_index * 10 + j AS ord, r.raw_record
+FROM range(1, 4) t(d), range(d) u(j), sap_idoc_read_raw('test/fixtures/flight.idoc') r
+WHERE r.record_index > 0 OR j = 0;
+
+statement ok
+CREATE TABLE shuffled AS SELECT * FROM recs ORDER BY hash(document_key * 1000 + ord);
+
+statement ok
+COPY (SELECT 'flight_' || document_key || '.idoc' AS file, ord, raw_record FROM shuffled)
+  TO '__TEST_DIR__/groups' (FORMAT sap_idoc, file_column 'file', order_column 'ord');
+
+# the reference: a COPY per document
+foreach d 1 2 3
+
+statement ok
+COPY (SELECT raw_record FROM recs WHERE document_key = ${d} ORDER BY ord) TO '__TEST_DIR__/ref_${d}.idoc' (FORMAT sap_idoc);
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/groups/flight_${d}.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/ref_${d}.idoc'));
+----
+true
+
+endloop
+
+# exactly the three files, and no spool left behind
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/groups/*');
+----
+3
+
+# without order_column the records keep the order they arrive in -- e.g. from a reader, which
+# delivers a file's records in file order
+statement ok
+COPY (SELECT 'copy_' || (document_key % 2) || '.idoc' AS file, raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc'))
+  TO '__TEST_DIR__/groups2' (FORMAT sap_idoc, file_column 'file');
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/groups2/copy_1.idoc'))
+     = (SELECT content FROM read_blob('test/fixtures/flight.idoc'));
+----
+true
+
+# line framing and a dictionary apply to every file
+statement ok
+COPY (SELECT 'f_' || document_key || '.idoc' AS file, ord, raw_record FROM shuffled)
+  TO '__TEST_DIR__/groups3' (FORMAT sap_idoc, file_column 'file', order_column 'ord', framing 'lf',
+                             dict 'test/fixtures/flight_dict.csv');
+
+statement ok
+COPY (SELECT raw_record FROM recs WHERE document_key = 2 ORDER BY ord)
+  TO '__TEST_DIR__/ref3_2.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/fixtures/flight_dict.csv');
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/groups3/f_2.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/ref3_2.idoc'));
+----
+true
+
+# a file name is a plain name inside the target directory
+statement error
+COPY (SELECT '../escape.idoc' AS file, raw_record FROM recs) TO '__TEST_DIR__/groups4' (FORMAT sap_idoc, file_column 'file');
+----
+plain file name
+
+statement error
+COPY (SELECT 'sub/x.idoc' AS file, raw_record FROM recs) TO '__TEST_DIR__/groups4' (FORMAT sap_idoc, file_column 'file');
+----
+plain file name
+
+statement error
+COPY (SELECT NULL::VARCHAR AS file, raw_record FROM recs) TO '__TEST_DIR__/groups4' (FORMAT sap_idoc, file_column 'file');
+----
+file name is NULL
+
+# the named columns must exist, and one record column remains
+statement error
+COPY (SELECT 'x.idoc' AS file, raw_record FROM recs) TO '__TEST_DIR__/groups4' (FORMAT sap_idoc, file_column 'nope');
+----
+nope
+
+statement error
+COPY (SELECT 'x.idoc' AS file, 1 AS a, raw_record FROM recs) TO '__TEST_DIR__/groups4' (FORMAT sap_idoc, file_column 'file');
+----
+one BLOB or VARCHAR column of raw records
