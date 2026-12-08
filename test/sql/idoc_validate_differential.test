@@ -1,0 +1,129 @@
+# name: test/sql/idoc_validate_differential.test
+# description: the native sap_idoc_validate (streaming, one IDoc at a time) finds exactly what the
+#              SQL macro it replaces found -- same rows, rules, severities and messages -- on every
+#              corpus file, through both the file and the table path, and on IDocs mutated to
+#              trigger every rule. validate_sql below is that macro, verbatim.
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE MACRO validate_sql(rel, structure, dict, encoding := 'utf-8') AS TABLE
+WITH src AS (   SELECT * FROM query(erpl_idoc_source_sql(rel, true, true))   UNION ALL BY NAME SELECT NULL::VARCHAR AS filename WHERE false), recs AS MATERIALIZED (   SELECT dense_rank() OVER (ORDER BY filename NULLS FIRST, document_key) AS document_key,          filename AS __file, document_key AS __key, record_index, record_type, raw_record   FROM src), keys AS MATERIALIZED (SELECT DISTINCT document_key, __file, __key FROM recs), ctl AS MATERIALIZED (   SELECT document_key, f.mandt, f.docnum, f.idoctyp, f.cimtyp   FROM (SELECT document_key, sap_idoc_control_fields(raw_record, encoding) AS f         FROM recs WHERE record_type IN ('C', 'control'))), dat AS MATERIALIZED (   SELECT document_key, record_index, f.segnam, f.mandt, f.docnum, f.sdata,          TRY_CAST(trim(f.segnum) AS INTEGER) AS segnum, TRY_CAST(trim(f.psgnum) AS INTEGER) AS psgnum,          TRY_CAST(trim(f.hlevel) AS INTEGER) AS hlevel,          row_number() OVER (PARTITION BY document_key ORDER BY record_index) AS pos   FROM (SELECT document_key, record_index, sap_idoc_data_fields(raw_record, encoding) AS f         FROM recs WHERE record_type IN ('D', 'data'))), st AS MATERIALIZED (   SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel,          CAST(mandatory AS BOOLEAN) AS mandatory, CAST(occmin AS BIGINT) AS occmin,          CAST(occmax AS BIGINT) AS occmax, coalesce(idoctyp, '') AS idoctyp, coalesce(cimtyp, '') AS cimtyp   FROM query(erpl_idoc_source_sql(structure, false))), types AS (SELECT DISTINCT idoctyp, cimtyp FROM st), dict AS MATERIALIZED (   SELECT d.segnam, d.field_name, CAST(d."offset" AS INTEGER) AS off, CAST(d.length AS INTEGER) AS len,          upper(coalesce(d.datatype, '')) AS datatype, TRY_CAST(d.decimals AS INTEGER) AS decimals   FROM (SELECT * FROM query(erpl_idoc_source_sql(dict, false)) UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d), docs AS MATERIALIZED (SELECT DISTINCT document_key FROM recs), j AS MATERIALIZED (SELECT dat.*, st.parseg, st.hlevel AS st_hlevel, st.occmax, st.segnam IS NOT NULL AS known       FROM dat LEFT JOIN st USING (segnam)), vals AS MATERIALIZED (   SELECT j.document_key, j.segnum, j.segnam, d.field_name, d.datatype, d.decimals,          trim(substr(j.sdata, d.off + 1, d.len)) AS v, substr(j.sdata, d.off + 1, d.len) AS raw_v   FROM j JOIN dict d USING (segnam)), child_n AS MATERIALIZED (   SELECT document_key, segnam, psgnum, count(*) AS n FROM dat WHERE psgnum IS NOT NULL GROUP BY ALL   UNION ALL SELECT document_key, segnam, -1, count(*) FROM dat GROUP BY ALL), gaps AS MATERIALIZED (   SELECT segnam, prev_end AS g_off, off - prev_end AS g_len   FROM (SELECT segnam, off, coalesce(max(off + len) OVER (PARTITION BY segnam ORDER BY off, len                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prev_end FROM dict)   WHERE off > prev_end   UNION ALL SELECT segnam, max(off + len), 1000 - max(off + len) FROM dict GROUP BY segnam             HAVING max(off + len) < 1000   UNION ALL SELECT segnam, 0, 1000 FROM st WHERE segnam NOT IN (SELECT segnam FROM dict)), problems AS (   SELECT document_key, segnum, segnam, NULL AS field_name, 'unknown_segment' AS rule,          'segment ' || segnam || ' is not in the structure' AS message   FROM j WHERE NOT known   UNION ALL   SELECT document_key, segnum, segnam, NULL, 'wrong_hlevel',          'HLEVEL ' || hlevel || ', the structure says ' || st_hlevel   FROM j WHERE known AND hlevel IS DISTINCT FROM st_hlevel   UNION ALL   SELECT c.document_key, c.segnum, c.segnam, NULL, 'wrong_parent',          CASE WHEN c.parseg = '' THEN 'PSGNUM ' || c.psgnum || ', but ' || c.segnam || ' has no parent'               ELSE 'PSGNUM ' || coalesce(c.psgnum::VARCHAR, '?') || ' is ' || coalesce(p.segnam, 'no segment') ||                    ', the parent must be ' || c.parseg END   FROM j c LEFT JOIN dat p ON p.document_key = c.document_key AND p.segnum = c.psgnum   WHERE c.known AND CASE WHEN c.parseg = '' THEN coalesce(c.psgnum, 0) <> 0                          ELSE p.segnam IS DISTINCT FROM c.parseg END   UNION ALL   SELECT document_key, max(segnum), segnam, NULL, 'too_many',          count(*) || ' x ' || segnam || CASE WHEN any_value(parseg) = '' THEN ' in one IDoc'                                              ELSE ' under one ' || any_value(parseg) END          || ', at most ' || any_value(occmax)   FROM j WHERE known GROUP BY document_key, psgnum, segnam HAVING count(*) > any_value(occmax)   UNION ALL   SELECT inst.document_key, NULL, ch.segnam, NULL, 'mandatory_missing',          'mandatory segment ' || ch.segnam || ' is missing' ||          CASE WHEN ch.parseg = '' THEN '' ELSE ' under ' || ch.parseg || ' #' || inst.segnum END   FROM (SELECT document_key, segnam, segnum FROM dat         UNION ALL SELECT document_key, '', 0 FROM docs) inst   JOIN st ch ON ch.parseg = inst.segnam AND ch.mandatory   LEFT JOIN child_n cn ON cn.document_key = inst.document_key AND cn.segnam = ch.segnam                       AND cn.psgnum = CASE WHEN ch.parseg = '' THEN -1 ELSE inst.segnum END   WHERE coalesce(cn.n, 0) < greatest(ch.occmin, 1)   UNION ALL   SELECT document_key, segnum, segnam, NULL, 'segnum_not_canonical',          'SEGNUM ' || coalesce(segnum::VARCHAR, '?') || ' at position ' || pos   FROM dat WHERE segnum IS DISTINCT FROM pos   UNION ALL   SELECT d.document_key, d.segnum, d.segnam, NULL, 'docnum_mismatch',          'DOCNUM ' || d.docnum || CASE WHEN trim(c.docnum) = '' THEN ', the control record''s is blank'                                       ELSE ', the control record says ' || c.docnum END   FROM dat d JOIN ctl c USING (document_key)   WHERE ltrim(trim(d.docnum), '0') <> ltrim(trim(c.docnum), '0')   UNION ALL   SELECT d.document_key, d.segnum, d.segnam, NULL, 'mandt_mismatch',          'MANDT ' || d.mandt || ', the control record says ' || c.mandt   FROM dat d JOIN ctl c USING (document_key) WHERE d.mandt <> c.mandt   UNION ALL   SELECT c.document_key, NULL, NULL, NULL, 'idoctyp_mismatch',          'IDOCTYP ' || c.idoctyp || ', the structure is for ' || (SELECT string_agg(DISTINCT idoctyp, ',') FROM types)   FROM ctl c WHERE (SELECT count(*) FROM types) > 0 AND c.idoctyp NOT IN (SELECT idoctyp FROM types)   UNION ALL   SELECT c.document_key, NULL, NULL, NULL, 'cimtyp_mismatch',          'CIMTYP ' || c.cimtyp || ', the structure is for ' || (SELECT string_agg(DISTINCT cimtyp, ',') FROM types)   FROM ctl c WHERE (SELECT count(*) FROM types) > 0 AND c.cimtyp NOT IN (SELECT cimtyp FROM types)   UNION ALL   SELECT document_key, NULL, NULL, NULL, 'no_control_record', 'the document has no control record'   FROM docs WHERE document_key NOT IN (SELECT document_key FROM ctl)   UNION ALL   SELECT document_key, NULL, NULL, NULL, 'duplicate_control_record',          count(*) || ' control records; an IDoc has exactly one'   FROM ctl GROUP BY document_key HAVING count(*) > 1   UNION ALL   SELECT document_key, NULL, NULL, NULL, 'no_data_records', 'the IDoc has a control record but no segments'   FROM ctl WHERE document_key NOT IN (SELECT document_key FROM dat) GROUP BY document_key   UNION ALL   SELECT document_key, segnum, segnam, field_name, 'numc_invalid', '''' || raw_v || ''' is not a NUMC value (digits across the whole field)'   FROM vals WHERE datatype = 'NUMC' AND v <> '' AND NOT regexp_full_match(raw_v, '[0-9]+')   UNION ALL   SELECT document_key, segnum, segnam, field_name, 'dats_invalid', '''' || v || ''' is not a date (YYYYMMDD)'   FROM vals WHERE datatype = 'DATS' AND v <> '' AND v <> '00000000'     AND (NOT regexp_full_match(v, '[0-9]{8}') OR try_strptime(v, '%Y%m%d') IS NULL)   UNION ALL   SELECT document_key, segnum, segnam, field_name, 'tims_invalid', '''' || v || ''' is not a time (HHMMSS)'   FROM vals WHERE datatype = 'TIMS' AND v <> ''     AND (NOT regexp_full_match(v, '[0-9]{6}') OR try_strptime(v, '%H%M%S') IS NULL)   UNION ALL   SELECT document_key, segnum, segnam, field_name, 'dec_invalid',          '''' || v || CASE WHEN regexp_full_match(v, '[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)-?')                           THEN ''' has more than ' || decimals || ' decimals'                           WHEN contains(v, ',')                           THEN ''' is not a number: SAP writes a decimal point and no thousands separators'                           ELSE ''' is not a number' END   FROM vals WHERE datatype IN ('DEC', 'CURR', 'QUAN') AND v <> ''     AND (NOT regexp_full_match(v, '[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)-?')          OR (decimals IS NOT NULL AND length(regexp_extract(v, '\.([0-9]*)', 1)) > decimals))   UNION ALL   SELECT document_key, segnum, segnam, NULL, 'data_outside_fields',          'non-blank characters at SDATA position ' || min(g_off + length(x) - length(ltrim(x, ' ')) + 1)          || ' outside every field'   FROM (SELECT j.document_key, j.segnum, j.segnam, g.g_off, substr(j.sdata, g.g_off + 1, g.g_len) AS x         FROM j JOIN gaps g USING (segnam) WHERE j.known)   WHERE ltrim(x, ' ') <> ''   GROUP BY document_key, segnum, segnam) SELECT k.__file AS filename, k.__key AS document_key, p.segnum, p.segnam, p.field_name, p.rule,        CASE WHEN p.rule = 'no_data_records' THEN 'warning' ELSE 'error' END AS severity, p.message FROM problems p JOIN keys k USING (document_key) ORDER BY k.__file NULLS FIRST, k.__key, p.segnum NULLS FIRST, p.rule ;
+
+# diff(native, macro): "<rows only in native> <rows only in macro>" -- both must be 0
+statement ok
+CREATE MACRO diff(a, b) AS TABLE
+SELECT (SELECT count(*) FROM (FROM query_table(a) EXCEPT ALL FROM query_table(b))) || ' '
+       || (SELECT count(*) FROM (FROM query_table(b) EXCEPT ALL FROM query_table(a))) AS d;
+
+# --- every corpus file (their placeholder SDATA triggers many value rules), file and table path ---
+# The macro runs once per file; on a table of records its findings are the same with no filename.
+foreach t ACC_BILLING02 ADRMAS03 ALEAUD01 ALEREQ01 BANK_CREATE01 FLIGHTBOOKING_CREATEFROMDAT01 TXTRAW01 WPUBON01 WPUWBW01
+
+statement ok
+CREATE OR REPLACE TABLE m AS FROM validate_sql('test/fixtures/idocs/${t}.idoc', 'test/fixtures/idocs/${t}.structure.csv', 'test/fixtures/idocs/${t}.dict.csv');
+
+statement ok
+CREATE OR REPLACE TABLE n AS FROM sap_idoc_validate('test/fixtures/idocs/${t}.idoc', 'test/fixtures/idocs/${t}.structure.csv', 'test/fixtures/idocs/${t}.dict.csv');
+
+query T
+FROM diff('n', 'm');
+----
+0 0
+
+statement ok
+CREATE OR REPLACE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/idocs/${t}.idoc');
+
+statement ok
+CREATE OR REPLACE TABLE m AS SELECT NULL::VARCHAR AS filename, * EXCLUDE (filename) FROM m;
+
+statement ok
+CREATE OR REPLACE TABLE n AS FROM sap_idoc_validate('recs', 'test/fixtures/idocs/${t}.structure.csv', 'test/fixtures/idocs/${t}.dict.csv');
+
+query T
+FROM diff('n', 'm');
+----
+0 0
+
+endloop
+
+# several files at once, through a LIST
+statement ok
+CREATE OR REPLACE TABLE m AS FROM validate_sql(['test/fixtures/flight.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.idoc'],
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE OR REPLACE TABLE n AS FROM sap_idoc_validate(['test/fixtures/flight.idoc', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.idoc'],
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+
+query T
+FROM diff('n', 'm');
+----
+0 0
+
+# --- one mutation per IDoc, each aimed at a rule -------------------------------------------------
+statement ok
+CREATE TABLE base AS SELECT record_index, record_type, raw_record,
+       CASE WHEN record_type = 'D' THEN sap_idoc_data_fields(raw_record) END AS f
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+# put(s, pos, v): v placed into s at character pos (1-based), the rest unchanged
+statement ok
+CREATE MACRO put(s, pos, v) AS substr(s, 1, pos - 1) || v || substr(s, pos + length(v));
+
+# rec(k, ...) rebuilds a data record of the base IDoc with some fields changed
+statement ok
+CREATE MACRO rec(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata) AS
+  sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata);
+
+statement ok
+CREATE TABLE mut AS
+WITH ctl AS (SELECT raw_record FROM base WHERE record_type = 'C'),
+     d AS (SELECT record_index, f FROM base WHERE record_type = 'D'),
+     docs(k, what) AS (VALUES (1, 'clean'), (2, 'hlevel'), (3, 'psgnum'), (4, 'unknown'), (5, 'twice'),
+                              (6, 'docnum'), (7, 'mandt'), (8, 'numc'), (9, 'dats'), (10, 'outside'),
+                              (11, 'nosegnum'), (12, 'gap'), (13, 'dupctl'), (14, 'ctlonly'), (15, 'root_psgnum'))
+SELECT k AS document_key, 0 AS record_index, 'C' AS record_type, (SELECT raw_record FROM ctl) AS raw_record
+FROM docs WHERE what <> 'nodata'
+UNION ALL
+SELECT k, 1, 'C', (SELECT raw_record FROM ctl) FROM docs WHERE what = 'dupctl'
+UNION ALL
+SELECT k, d.record_index + 1, 'D',
+       rec(CASE WHEN what = 'unknown' AND d.record_index = 2 THEN 'ZZNOSUCH' ELSE d.f.segnam END,
+           CASE WHEN what = 'mandt' AND d.record_index = 2 THEN '002' ELSE d.f.mandt END,
+           CASE WHEN what = 'docnum' AND d.record_index = 2 THEN 4711 ELSE d.f.docnum::BIGINT END,
+           CASE WHEN what = 'gap' AND d.record_index = 2 THEN 5 ELSE d.f.segnum::BIGINT END,
+           CASE WHEN what = 'psgnum' AND d.record_index = 2 THEN 2
+                WHEN what = 'root_psgnum' AND d.record_index = 1 THEN 3 ELSE d.f.psgnum::BIGINT END,
+           CASE WHEN what = 'hlevel' AND d.record_index = 2 THEN 5 ELSE d.f.hlevel::BIGINT END,
+           CASE WHEN what = 'numc' AND d.record_index = 2 THEN put(d.f.sdata, 4, '04X0')
+                WHEN what = 'dats' AND d.record_index = 2 THEN put(d.f.sdata, 8, '20300231')
+                WHEN what = 'outside' AND d.record_index = 1 THEN put(d.f.sdata, 900, 'XYZ')
+                ELSE d.f.sdata END)
+FROM docs, d WHERE what NOT IN ('ctlonly')
+UNION ALL
+SELECT k, 4, 'D', rec('E1BPSBONEW', d.f.mandt, d.f.docnum::BIGINT, 3, 1, 2, d.f.sdata)
+FROM docs, d WHERE what = 'twice' AND d.record_index = 2
+UNION ALL
+-- data records without a control record: document 16
+SELECT 16, d.record_index, 'D', rec(d.f.segnam, d.f.mandt, d.f.docnum::BIGINT, d.f.segnum::BIGINT,
+                                    d.f.psgnum::BIGINT, d.f.hlevel::BIGINT, d.f.sdata) FROM d;
+
+# the mutations do trigger findings, and native and macro agree on all of them
+statement ok
+CREATE OR REPLACE TABLE m AS FROM validate_sql('mut', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE OR REPLACE TABLE n AS FROM sap_idoc_validate('mut', 'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+
+query TI
+SELECT d, (SELECT count(*) FROM m) = 14 FROM diff('n', 'm');
+----
+0 0	true
+
+# 14 findings of 13 different rules
+query I
+SELECT count(DISTINCT rule) = 13 FROM n;
+----
+true
