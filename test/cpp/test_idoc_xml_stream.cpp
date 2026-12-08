@@ -145,3 +145,20 @@ TEST_CASE("streamed IDoc-XML keeps the DOM parse's errors", "[idoc][xml][stream]
 	REQUIRE(msg("not xml at all") != "no error");
 	REQUIRE(msg("<R><IDOC><EDI_DC40><X>1</Y></EDI_DC40></IDOC></R>") != "no error"); // mismatched tags
 }
+
+TEST_CASE("a byte-order mark is allowed only at the start of the file", "[idoc][xml][stream][safety]") {
+	// more than the streamer's compaction threshold (64 KiB) of blanks before the root's end, then a
+	// stray 0xEF right after it: compaction puts that byte at the buffer's start, and the BOM allowance once looked
+	// at the buffer position, not the file's
+	std::string xml = "<R><IDOC><EDI_DC40><DOCNUM>1</DOCNUM></EDI_DC40></IDOC>" + std::string(70000, ' ') +
+	                  "</R>\xEF";
+	std::string err = "no error";
+	try {
+		Stream(xml, 4096);
+	} catch (std::exception &e) {
+		err = e.what();
+	}
+	REQUIRE(err != "no error");
+	// at the start it is fine
+	REQUIRE(Stream("\xEF\xBB\xBF<R><IDOC><EDI_DC40><DOCNUM>1</DOCNUM></EDI_DC40></IDOC></R>", 7).size() == 1);
+}
