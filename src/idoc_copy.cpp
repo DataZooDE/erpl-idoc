@@ -11,6 +11,7 @@
 #include "idoc_dict_source.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb_compat.hpp"
+#include "idoc_multifile.hpp"
 
 #include <unordered_map>
 
@@ -117,6 +118,7 @@ struct IdocWriteGlobalState : public GlobalFunctionData {
 	// written in Finalize from an index of the bucket (no records in memory), no sort of the input
 	static constexpr idx_t BUCKETS = 256;
 	string spool_dir;                     // this COPY's own spool directory, created by it
+	idx_t sort_bytes = idx_t(256) << 20;  // erpl_idoc_copy_sort_bytes
 	vector<std::pair<string, string>> staged; // (temporary file, target), renamed when all are written
 	vector<std::string> spool_buf;
 	vector<unique_ptr<FileHandle>> spool_file;
@@ -266,6 +268,11 @@ static unique_ptr<GlobalFunctionData> IdocWriteInitGlobal(ClientContext &context
 		} while (fs.DirectoryExists(spool));
 		fs.CreateDirectory(spool);
 		result->spool_dir = spool;
+		Value sort_bytes;
+		idoc_detail::Setting(context, "erpl_idoc_copy_sort_bytes", sort_bytes, 0);
+		if (!sort_bytes.IsNull()) {
+			result->sort_bytes = static_cast<idx_t>(MaxValue<int64_t>(sort_bytes.GetValue<int64_t>(), 1));
+		}
 		result->spool_buf.resize(IdocWriteGlobalState::BUCKETS);
 		result->spool_file.resize(IdocWriteGlobalState::BUCKETS);
 		return std::move(result);
@@ -532,110 +539,255 @@ struct SpoolReader {
 	}
 };
 
-// Grouped mode, at the end: per bucket an index of its entries (file, order keys, arrival, where
-// the record is), sorted; each file is written to a temporary file by reading its records back in
-// order through a window. Memory is the index -- tens of bytes per record of one bucket -- not the
-// records. Every file is renamed into place only after all were written, so a COPY that fails
-// publishes nothing; a published file replaces one of the same name.
-static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &state) {
-	const char *term = Terminator(bind);
-	const idx_t term_len = strlen(term);
-	const idx_t nkeys = bind.order_cols.size();
-	struct Entry {
-		uint32_t name;
-		uint32_t len;
+// One spool entry, parsed: file name, order keys, arrival, record.
+struct SpoolEntry {
+	std::string name;
+	vector<int64_t> keys;
+	uint64_t arrival = 0;
+	std::string rec;
+};
+
+static bool ReadEntry(SpoolReader &in, idx_t nkeys, SpoolEntry &e) {
+	if (in.pos >= in.size) {
+		return false;
+	}
+	uint32_t name_len, rec_len;
+	in.Read(&name_len, 4);
+	e.name.resize(name_len);
+	in.Read(&e.name[0], name_len);
+	e.keys.resize(nkeys);
+	for (idx_t k = 0; k < nkeys; k++) {
+		in.Read(&e.keys[k], 8);
+	}
+	in.Read(&e.arrival, 8);
+	in.Read(&rec_len, 4);
+	e.rec.resize(rec_len);
+	in.Read(&e.rec[0], rec_len);
+	return true;
+}
+
+static void AppendEntry(std::string &buf, const char *name, uint32_t name_len, const int64_t *keys, idx_t nkeys,
+                        uint64_t arrival, const char *rec, uint32_t rec_len) {
+	PutRaw<uint32_t>(buf, name_len);
+	buf.append(name, name_len);
+	for (idx_t k = 0; k < nkeys; k++) {
+		PutRaw<int64_t>(buf, keys[k]);
+	}
+	PutRaw<uint64_t>(buf, arrival);
+	PutRaw<uint32_t>(buf, rec_len);
+	buf.append(rec, rec_len);
+}
+
+// The files of the grouped COPY, written in sorted order: a new temporary file whenever the name
+// changes, through a 1 MB buffer.
+struct GroupFilesOut {
+	IdocWriteGlobalState &state;
+	const char *term;
+	idx_t term_len;
+	std::string current;
+	unique_ptr<FileHandle> out;
+	std::string buf;
+	GroupFilesOut(IdocWriteGlobalState &state_p, const char *term_p)
+	    : state(state_p), term(term_p), term_len(strlen(term_p)) {
+	}
+	void Flush() {
+		if (out && !buf.empty()) {
+			out->Write(const_cast<char *>(buf.data()), buf.size());
+			buf.clear();
+		}
+	}
+	void Close() {
+		Flush();
+		if (out) {
+			out->Close();
+			out.reset();
+		}
+	}
+	void Add(const char *name, idx_t name_len, const char *rec, idx_t rec_len) {
+		if (!out || current.size() != name_len || memcmp(current.data(), name, name_len) != 0) {
+			Close();
+			current.assign(name, name_len);
+			auto target = state.fs.JoinPath(state.target_path, current);
+			auto tmp = target + ".erpl_idoc.tmp";
+			state.staged.emplace_back(tmp, target);
+			out = state.fs.OpenFile(tmp, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		}
+		buf.append(rec, rec_len);
+		buf.append(term, term_len);
+		if (buf.size() >= (idx_t(1) << 20)) {
+			Flush();
+		}
+	}
+};
+
+// Entries held in memory: parsed in place, sorted by (file, order keys, arrival), handed out in order.
+struct EntryBlock {
+	struct Ref {
+		const char *name;
+		uint32_t name_len;
+		uint32_t rec_len;
+		const int64_t *keys; // unaligned-safe copies live in `keys` below
 		uint64_t arrival;
-		uint64_t offset;
+		const char *rec;
 	};
+	vector<Ref> refs;
+	vector<int64_t> keys;
+	void Parse(const std::string &data, idx_t nkeys) {
+		refs.clear();
+		keys.clear();
+		for (size_t pos = 0; pos < data.size();) {
+			Ref r;
+			memcpy(&r.name_len, &data[pos], 4);
+			r.name = &data[pos + 4];
+			pos += 4 + r.name_len;
+			for (idx_t k = 0; k < nkeys; k++) {
+				int64_t key;
+				memcpy(&key, &data[pos + 8 * k], 8);
+				keys.push_back(key);
+			}
+			pos += 8 * nkeys;
+			memcpy(&r.arrival, &data[pos], 8);
+			memcpy(&r.rec_len, &data[pos + 8], 4);
+			r.rec = &data[pos + 12];
+			pos += 12 + r.rec_len;
+			refs.push_back(r);
+		}
+		for (idx_t i = 0; i < refs.size(); i++) {
+			refs[i].keys = keys.data() + i * nkeys;
+		}
+	}
+	void Sort(idx_t nkeys) {
+		std::sort(refs.begin(), refs.end(), [nkeys](const Ref &x, const Ref &y) {
+			int c = memcmp(x.name, y.name, MinValue(x.name_len, y.name_len));
+			if (c != 0 || x.name_len != y.name_len) {
+				return c != 0 ? c < 0 : x.name_len < y.name_len;
+			}
+			for (idx_t k = 0; k < nkeys; k++) {
+				if (x.keys[k] != y.keys[k]) {
+					return x.keys[k] < y.keys[k];
+				}
+			}
+			return x.arrival < y.arrival;
+		});
+	}
+};
+
+static bool EntryLess(const SpoolEntry &x, const SpoolEntry &y) {
+	if (x.name != y.name) {
+		return x.name < y.name;
+	}
+	if (x.keys != y.keys) {
+		return x.keys < y.keys;
+	}
+	return x.arrival < y.arrival;
+}
+
+// Grouped mode, at the end, one bucket at a time: a bucket of up to sort_bytes is sorted in
+// memory and written; a larger one (a skewed group: one file for everything) is cut into sorted runs
+// of that size on disk, which are merged while the files are written. Memory stays near
+// sort_bytes (erpl_idoc_copy_sort_bytes, 256 MB) whatever the input. Every file goes to a temporary name and is renamed into place
+// only when all are written, so a COPY that fails publishes nothing; a published file replaces one
+// of the same name.
+
+static std::string ReadWhole(FileSystem &fs, const std::string &path) {
+	auto h = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+	std::string data(static_cast<size_t>(h->GetFileSize()), '\0');
+	if (!data.empty()) {
+		h->Read(&data[0], data.size(), 0);
+	}
+	return data;
+}
+
+static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &state) {
+	const idx_t nkeys = bind.order_cols.size();
+	GroupFilesOut files(state, Terminator(bind));
 	for (idx_t b = 0; b < IdocWriteGlobalState::BUCKETS; b++) {
 		SpoolFlush(state, b);
 		if (!state.spool_file[b]) {
 			continue;
 		}
+		const auto bucket = state.BucketPath(b);
+		const idx_t size = static_cast<idx_t>(state.spool_file[b]->GetFileSize());
 		state.spool_file[b]->Close();
 		state.spool_file[b].reset();
-		auto h = state.fs.OpenFile(state.BucketPath(b), FileFlags::FILE_FLAGS_READ);
-		SpoolReader in(*h);
-		vector<std::string> names;
-		std::unordered_map<std::string, uint32_t> name_ids;
-		vector<Entry> entries;
-		vector<int64_t> keys;
-		std::string name;
-		while (in.pos < in.size) {
-			uint32_t name_len, rec_len;
-			in.Read(&name_len, 4);
-			name.resize(name_len);
-			in.Read(&name[0], name_len);
-			auto it = name_ids.find(name);
-			if (it == name_ids.end()) {
-				it = name_ids.emplace(name, static_cast<uint32_t>(names.size())).first;
-				names.push_back(name);
+		EntryBlock block;
+		if (size <= state.sort_bytes) {
+			auto data = ReadWhole(state.fs, bucket);
+			block.Parse(data, nkeys);
+			block.Sort(nkeys);
+			for (auto &r : block.refs) {
+				files.Add(r.name, r.name_len, r.rec, r.rec_len);
 			}
-			for (idx_t k = 0; k < nkeys; k++) {
-				int64_t key;
-				in.Read(&key, 8);
-				keys.push_back(key);
-			}
-			Entry e;
-			e.name = it->second;
-			in.Read(&e.arrival, 8);
-			in.Read(&rec_len, 4);
-			e.len = rec_len;
-			e.offset = in.pos;
-			in.pos += rec_len;
-			entries.push_back(e);
+			files.Close();
+			state.fs.RemoveFile(bucket);
+			continue;
 		}
-		vector<uint32_t> order(entries.size());
-		for (idx_t i = 0; i < order.size(); i++) {
-			order[i] = static_cast<uint32_t>(i);
-		}
-		std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
-			auto &a = entries[x], &c = entries[y];
-			if (a.name != c.name) {
-				return names[a.name] < names[c.name];
+		// runs: read about GROUP_SORT_BYTES of whole entries, sort, write
+		vector<std::string> runs;
+		{
+			auto h = state.fs.OpenFile(bucket, FileFlags::FILE_FLAGS_READ);
+			SpoolReader in(*h);
+			SpoolEntry e;
+			std::string chunk, run;
+			while (in.pos < in.size) {
+				chunk.clear();
+				while (chunk.size() < state.sort_bytes && ReadEntry(in, nkeys, e)) {
+					AppendEntry(chunk, e.name.data(), static_cast<uint32_t>(e.name.size()), e.keys.data(), nkeys,
+					            e.arrival, e.rec.data(), static_cast<uint32_t>(e.rec.size()));
+				}
+				block.Parse(chunk, nkeys);
+				block.Sort(nkeys);
+				auto path = bucket + ".run" + std::to_string(runs.size());
+				runs.push_back(path);
+				auto out = state.fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+				run.clear();
+				for (auto &r : block.refs) {
+					AppendEntry(run, r.name, r.name_len, r.keys, nkeys, r.arrival, r.rec, r.rec_len);
+					if (run.size() >= (idx_t(1) << 20)) {
+						out->Write(const_cast<char *>(run.data()), run.size());
+						run.clear();
+					}
+				}
+				if (!run.empty()) {
+					out->Write(const_cast<char *>(run.data()), run.size());
+				}
+				out->Close();
 			}
-			for (idx_t k = 0; k < nkeys; k++) {
-				auto ka = keys[x * nkeys + k], kc = keys[y * nkeys + k];
-				if (ka != kc) {
-					return ka < kc;
+			std::string().swap(chunk);
+			block = EntryBlock();
+		}
+		state.fs.RemoveFile(bucket);
+		// merge the runs into the files
+		vector<unique_ptr<FileHandle>> handles;
+		vector<unique_ptr<SpoolReader>> readers;
+		vector<SpoolEntry> heads(runs.size());
+		vector<bool> live(runs.size());
+		for (idx_t i = 0; i < runs.size(); i++) {
+			handles.push_back(state.fs.OpenFile(runs[i], FileFlags::FILE_FLAGS_READ));
+			readers.push_back(make_uniq<SpoolReader>(*handles.back()));
+			readers.back()->window = idx_t(1) << 20;
+			live[i] = ReadEntry(*readers[i], nkeys, heads[i]);
+		}
+		while (true) {
+			idx_t best = runs.size();
+			for (idx_t i = 0; i < runs.size(); i++) {
+				if (live[i] && (best == runs.size() || EntryLess(heads[i], heads[best]))) {
+					best = i;
 				}
 			}
-			return a.arrival < c.arrival;
-		});
-		// write each file to its temporary name, records read back through the reader's window
-		in.window = idx_t(256) << 10;
-		unique_ptr<FileHandle> out;
-		std::string obuf, rec;
-		auto flush = [&]() {
-			if (!obuf.empty()) {
-				out->Write(const_cast<char *>(obuf.data()), obuf.size());
-				obuf.clear();
+			if (best == runs.size()) {
+				break;
 			}
-		};
-		for (idx_t i = 0; i < order.size(); i++) {
-			auto &e = entries[order[i]];
-			if (!out) {
-				auto target = state.fs.JoinPath(state.target_path, names[e.name]);
-				auto tmp = target + ".erpl_idoc.tmp";
-				state.staged.emplace_back(tmp, target);
-				out = state.fs.OpenFile(tmp, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
-			}
-			rec.resize(e.len);
-			in.pos = e.offset;
-			in.Read(&rec[0], e.len);
-			obuf.append(rec);
-			obuf.append(term, term_len);
-			if (obuf.size() >= (idx_t(1) << 20)) {
-				flush();
-			}
-			if (i + 1 == order.size() || entries[order[i + 1]].name != e.name) {
-				flush();
-				out->Close();
-				out.reset();
-			}
+			auto &h = heads[best];
+			files.Add(h.name.data(), h.name.size(), h.rec.data(), h.rec.size());
+			live[best] = ReadEntry(*readers[best], nkeys, heads[best]);
 		}
-		h.reset();
-		state.fs.RemoveFile(state.BucketPath(b));
+		files.Close();
+		readers.clear();
+		handles.clear();
+		for (auto &r : runs) {
+			state.fs.RemoveFile(r);
+		}
 	}
 	// every file is written: publish them all -- after checking that each can be, so a name taken
 	// by a directory fails the COPY before any file is renamed into place

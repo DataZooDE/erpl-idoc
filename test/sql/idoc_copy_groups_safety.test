@@ -107,3 +107,35 @@ query I
 SELECT count(*) FROM glob('__TEST_DIR__/multi/*');
 ----
 1
+
+# a group larger than erpl_idoc_copy_sort_bytes is sorted in runs on disk and merged: the same bytes
+statement ok
+SET erpl_idoc_copy_sort_bytes = 3000;
+
+statement ok
+COPY (SELECT CASE WHEN document_key = 1 THEN 'one.idoc' ELSE 'two.idoc' END AS file, document_key, record_index, raw_record
+      FROM shuffled UNION ALL SELECT 'both.idoc', document_key, record_index, raw_record FROM shuffled)
+  TO '__TEST_DIR__/runs' (FORMAT sap_idoc, file_column 'file', order_column (document_key, record_index));
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/runs/both.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/both_ref.idoc'));
+----
+true
+
+statement ok
+COPY (SELECT raw_record FROM recs WHERE document_key = 2 ORDER BY record_index) TO '__TEST_DIR__/two_ref.idoc' (FORMAT sap_idoc);
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/runs/two.idoc'))
+     = (SELECT content FROM read_blob('__TEST_DIR__/two_ref.idoc'));
+----
+true
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/runs/*');
+----
+3
+
+statement ok
+RESET erpl_idoc_copy_sort_bytes;
