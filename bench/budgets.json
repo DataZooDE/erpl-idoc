@@ -12,5 +12,7 @@
   "S3/decode_json":    {"max_rss_mb": 2048, "max_seconds": 10},
   "S3/decoders_prep":  {"max_rss_mb": null, "max_seconds": null},
   "S3/decoders":       {"max_rss_mb": 2048, "max_seconds": 1.1},
-  "S3/roundtrip":      {"max_rss_mb": 2048, "max_seconds": null}
+  "S3/roundtrip":      {"max_rss_mb": 2048, "max_seconds": null},
+  "S3/xml_read":       {"max_rss_mb": 1024, "max_seconds": null},
+  "S3/xml_records":    {"max_rss_mb": 1024, "max_seconds": null}
 }

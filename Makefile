@@ -47,7 +47,7 @@ core_tests_format:
 .PHONY: core_tests
 core_tests:
 	g++ -std=c++17 -O0 -g -Isrc/include -Isrc/idoc -I$(VCPKG_PREFIX)/include -Iduckdb/third_party/catch \
-	    test/cpp/test_main.cpp test/cpp/test_idoc_format.cpp test/cpp/test_idoc_stream.cpp test/cpp/test_idoc_split.cpp test/cpp/test_idoc_xml.cpp \
+	    test/cpp/test_main.cpp test/cpp/test_idoc_format.cpp test/cpp/test_idoc_stream.cpp test/cpp/test_idoc_split.cpp test/cpp/test_idoc_xml.cpp test/cpp/test_idoc_xml_stream.cpp \
 	    src/idoc/idoc_format.cpp src/idoc/idoc_xml.cpp \
 	    -L$(VCPKG_PREFIX)/lib -ltinyxml2 \
 	    -o build/core_tests
