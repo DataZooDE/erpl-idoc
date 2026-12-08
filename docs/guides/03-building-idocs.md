@@ -29,7 +29,10 @@ name:
 - text is placed by character, so an umlaut takes one position, as in a Unicode SAP.
 
 A value that is too long, has too many decimals, or names an unknown field is an error, never
-silently cut.
+silently cut. `sap_idoc_encode_segment_error` takes the same arguments and returns that error as
+text, or NULL when the row encodes: keep the rows where it is NULL and send the others back with
+their reason, instead of one bad value stopping the batch. A `BOOLEAN` goes into a CHAR(1) flag
+as `X` or blank; the README has [every conversion](../../README.md#writing-and-building).
 
 ```sql
 CREATE TABLE segments AS
@@ -49,9 +52,10 @@ FROM bookings;
 items), number its rows, e.g. `10 * row_number() OVER (…)`.
 
 Fields that SAP keeps as **text** (`CHAR`), such as the amounts of POS receipts, take whatever text
-you pass. Format numbers yourself (`printf('%.2f', amount)`): a DOUBLE such as `0.1 + 0.2` would be
-written as `0.30000000000000004`. A line break in a text value has no place in an IDoc either: in a
-file with one record per line it would split the record.
+you pass. Format numbers yourself (`printf('%.2f', amount)`) or pass a `DECIMAL`: the encoder
+refuses a DOUBLE for a text field, whose text would carry float noise (`0.30000000000000004`). It
+refuses a line break or another control character in a text value too: in a file with one record
+per line it would split the record.
 
 ## 2. Numbers from the segment tree
 
@@ -97,7 +101,10 @@ FROM numbered;
 ```
 
 `outbound` has the shape `sap_idoc_read_raw` returns, `document_key, record_index, record_type,
-raw_record`. So every reader, decoder and validator takes it like a file. The data records carry
+raw_record`. So the functions that take a records table take it like a file:
+`sap_idoc_decode_fields('outbound', dict)` shows the fields you built, `sap_idoc_validate`,
+`sap_idoc_number` and `sap_idoc_send_records` take its name too. The file readers
+(`sap_idoc_read*`) read files only; write the table with `COPY` first. The data records carry
 DOCNUM `0` for the same reason the control record's is empty: SAP assigns the number. `ARCKEY`
 carries your own key instead; [guide 4](04-sending-and-monitoring.md) finds the IDoc in SAP by it.
 
