@@ -83,11 +83,54 @@ struct XmlLongRow {
 	std::string field_name;
 	std::string value;
 };
+// An IDoc-XML file read one IDoc at a time (perf plan phase 5): the file is never held whole.
+struct XmlFileStream {
+	unique_ptr<FileHandle> handle;
+	unique_ptr<erpl_idoc::IdocXmlStreamer> streamer;
+	XmlFileStream(ClientContext &context, const std::string &path) {
+		auto &fs = FileSystem::GetFileSystem(context);
+		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		auto *h = handle.get();
+		streamer = make_uniq<erpl_idoc::IdocXmlStreamer>([h](char *dst, size_t n) -> size_t {
+			auto r = h->Read(reinterpret_cast<void *>(dst), n);
+			return r > 0 ? static_cast<size_t>(r) : 0;
+		});
+	}
+};
+
 struct XmlLongGlobalState : public GlobalTableFunctionState {
-	vector<XmlLongRow> rows;
+	unique_ptr<XmlFileStream> stream;
+	int64_t dk = 0;
+	vector<XmlLongRow> rows; // the current IDoc's rows
 	idx_t cursor = 0;
 	idx_t MaxThreads() const override {
 		return 1;
+	}
+	// the next IDoc's rows; false at the end of the file
+	bool NextIdoc() {
+		rows.clear();
+		cursor = 0;
+		XmlIdoc idoc;
+		if (!stream->streamer->Next(idoc)) {
+			return false;
+		}
+		dk++;
+		int64_t seq = 0;
+		for (auto &f : idoc.control) {
+			rows.push_back(XmlLongRow{dk, seq, "EDI_DC40", 0, f.name, f.value});
+		}
+		for (auto &seg : idoc.segments) {
+			seq++;
+			if (seg.fields.empty()) {
+				// still surface the segment (a field-less segment, e.g. all-blank fields)
+				rows.push_back(XmlLongRow{dk, seq, seg.segnam, seg.hlevel, std::string(), std::string()});
+				continue;
+			}
+			for (auto &f : seg.fields) {
+				rows.push_back(XmlLongRow{dk, seq, seg.segnam, seg.hlevel, f.name, f.value});
+			}
+		}
+		return true;
 	}
 };
 
@@ -103,34 +146,20 @@ static unique_ptr<FunctionData> ReadXmlBind(ClientContext &, TableFunctionBindIn
 }
 static unique_ptr<GlobalTableFunctionState> ReadXmlInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<XmlPathBindData>();
-	auto xml = XmlReadWholeFile(context, bind.path);
-	auto idocs = ParseIdocXml(xml);
 	auto state = make_uniq<XmlLongGlobalState>();
-	int64_t dk = 0;
-	for (auto &idoc : idocs) {
-		dk++;
-		int64_t seq = 0;
-		for (auto &f : idoc.control) {
-			state->rows.push_back(XmlLongRow{dk, seq, "EDI_DC40", 0, f.name, f.value});
-		}
-		for (auto &seg : idoc.segments) {
-			seq++;
-			if (seg.fields.empty()) {
-				// still surface the segment (a field-less segment, e.g. all-blank fields)
-				state->rows.push_back(XmlLongRow{dk, seq, seg.segnam, seg.hlevel, std::string(), std::string()});
-				continue;
-			}
-			for (auto &f : seg.fields) {
-				state->rows.push_back(XmlLongRow{dk, seq, seg.segnam, seg.hlevel, f.name, f.value});
-			}
-		}
-	}
+	state->stream = make_uniq<XmlFileStream>(context, bind.path);
 	return std::move(state);
 }
 static void ReadXmlScan(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	auto &gs = data_p.global_state->Cast<XmlLongGlobalState>();
 	idx_t n = 0;
-	while (gs.cursor < gs.rows.size() && n < STANDARD_VECTOR_SIZE) {
+	while (n < STANDARD_VECTOR_SIZE) {
+		if (gs.cursor >= gs.rows.size() && !gs.NextIdoc()) {
+			break;
+		}
+		if (gs.cursor >= gs.rows.size()) {
+			continue;
+		}
 		auto &r = gs.rows[gs.cursor++];
 		output.SetValue(0, n, Value::BIGINT(r.document_key));
 		output.SetValue(1, n, Value::BIGINT(r.seq));
@@ -244,38 +273,29 @@ struct RawRec {
 	std::string bytes;
 };
 struct RawRecGlobalState : public GlobalTableFunctionState {
-	vector<RawRec> recs;
+	unique_ptr<XmlFileStream> stream;
+	std::map<std::string, vector<FieldRule>> rules;
+	int64_t dk = 0, ri = 0;
+	vector<RawRec> recs; // the current IDoc's records
 	idx_t cursor = 0;
 	idx_t MaxThreads() const override {
 		return 1;
 	}
-};
-static unique_ptr<FunctionData> XmlToRecBind(ClientContext &, TableFunctionBindInput &input,
-                                             vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
-	auto bind = make_uniq<FlatDictBindData>();
-	bind->path = input.inputs[0].GetValue<string>();
-	bind->dict = input.inputs[1].GetValue<string>();
-	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_xml_to_records");
-	names = {"document_key", "record_index", "record_type", "raw_record"};
-	return_types = {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::BLOB};
-	return std::move(bind);
-}
-static unique_ptr<GlobalTableFunctionState> XmlToRecInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<FlatDictBindData>();
-	auto xml = XmlReadWholeFile(context, bind.path);
-	auto idocs = ParseIdocXml(xml);
-	auto rules = LoadDictRules(context, bind.dict);
-
-	auto state = make_uniq<RawRecGlobalState>();
-	int64_t dk = 0, ri = 0;
-	for (auto &idoc : idocs) {
+	// the next IDoc's records; false at the end of the file
+	bool NextIdoc() {
+		recs.clear();
+		cursor = 0;
+		XmlIdoc idoc;
+		if (!stream->streamer->Next(idoc)) {
+			return false;
+		}
 		dk++;
 		// control record: 36 EDI_DC40 fields in order, values from XML (by name)
 		vector<std::string> cvals;
 		for (auto &fs : erpl_idoc::EDI_DC40_FIELDS) {
 			cvals.push_back(XmlFieldValue(idoc.control, fs.name));
 		}
-		state->recs.push_back(RawRec{dk, ri++, true, erpl_idoc::EncodeControl(cvals)});
+		recs.push_back(RawRec{dk, ri++, true, erpl_idoc::EncodeControl(cvals)});
 
 		auto docnum = XmlFieldValue(idoc.control, "DOCNUM");
 		int64_t docnum_i = docnum.empty() ? 0 : std::stoll(docnum);
@@ -315,15 +335,35 @@ static unique_ptr<GlobalTableFunctionState> XmlToRecInit(ClientContext &context,
 				sdata = erpl_idoc::EncodeSdata(offs, lens, vals);
 			}
 			auto rec = erpl_idoc::EncodeDataRecord(seg.segnam, mandt, docnum_i, segnum, psgnum, seg.hlevel, sdata);
-			state->recs.push_back(RawRec{dk, ri++, false, std::move(rec)});
+			recs.push_back(RawRec{dk, ri++, false, std::move(rec)});
 		}
+		return true;
 	}
+};
+static unique_ptr<FunctionData> XmlToRecBind(ClientContext &, TableFunctionBindInput &input,
+                                             vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
+	auto bind = make_uniq<FlatDictBindData>();
+	bind->path = input.inputs[0].GetValue<string>();
+	bind->dict = input.inputs[1].GetValue<string>();
+	PostHogTelemetry::Instance().RecordFunctionCall("sap_idoc_xml_to_records");
+	names = {"document_key", "record_index", "record_type", "raw_record"};
+	return_types = {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::BLOB};
+	return std::move(bind);
+}
+static unique_ptr<GlobalTableFunctionState> XmlToRecInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<FlatDictBindData>();
+	auto state = make_uniq<RawRecGlobalState>();
+	state->rules = LoadDictRules(context, bind.dict);
+	state->stream = make_uniq<XmlFileStream>(context, bind.path);
 	return std::move(state);
 }
 static void XmlToRecScan(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	auto &gs = data_p.global_state->Cast<RawRecGlobalState>();
 	idx_t n = 0;
-	while (gs.cursor < gs.recs.size() && n < STANDARD_VECTOR_SIZE) {
+	while (n < STANDARD_VECTOR_SIZE) {
+		if (gs.cursor >= gs.recs.size() && !gs.NextIdoc()) {
+			break;
+		}
 		auto &r = gs.recs[gs.cursor++];
 		output.SetValue(0, n, Value::BIGINT(r.document_key));
 		output.SetValue(1, n, Value::BIGINT(r.record_index));

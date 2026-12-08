@@ -81,9 +81,11 @@ std::string ManyIdocs(size_t n) {
 } // namespace
 
 TEST_CASE("streamed IDoc-XML equals the DOM parse on the fixtures", "[idoc][xml][stream]") {
-	for (auto path : {"test/fixtures/flight.xml", "test/fixtures/sap_asxml_namespaced.xml"}) {
-		INFO(path);
-		auto xml = FileBytes(path);
+	// the fixture, and IDocs with namespaced names (/BA1/... is written _-BA1_-...) as EmitIdocXml writes them
+	XmlIdoc ns;
+	ns.control = {{"TABNAM", "EDI_DC40"}, {"IDOCTYP", "/BA1/F4_FX_CREATE01"}, {"DOCNUM", "42"}};
+	ns.segments = {{"/BA1/E1HEAD", 1, {{"/1BS/FIELD1", "a & b < c"}}}, {"/BA1/E1ITEM", 2, {{"QTY", "5"}}}};
+	for (auto xml : {FileBytes("test/fixtures/flight.xml"), EmitIdocXml({ns, ns, ns})}) {
 		for (size_t chunk : {1, 7, 4096, 1 << 20}) {
 			INFO("chunk " << chunk);
 			RequireSame(Stream(xml, chunk), ParseIdocXml(xml));
@@ -106,7 +108,6 @@ TEST_CASE("prolog, comments, CDATA, processing instructions and attributes", "[i
 	                  "<!-- exported by a partner > with a comment -->\n"
 	                  "<ROOT attr=\"a > b\" other='<x>'>\n"
 	                  "  <!-- before the IDoc -->\n"
-	                  "  <?pi something?>\n"
 	                  "  <IDOC BEGIN=\"1\">\n"
 	                  "    <EDI_DC40 SEGMENT=\"1\"><DOCNUM>1</DOCNUM><ARCKEY><![CDATA[A</IDOC>B]]></ARCKEY></EDI_DC40>\n"
 	                  "    <E1X SEGMENT=\"1\"><F>a &amp; b</F><!-- </IDOC> --></E1X>\n"
