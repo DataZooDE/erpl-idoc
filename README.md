@@ -232,10 +232,16 @@ default) checks each record's **width**, nothing more. Check IDocs with `sap_ido
 writing them. A NULL record is always an error, never skipped, and so is a line break inside a
 record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
+One file per group -- per store and day, per partner -- comes from a single COPY with DuckDB's
+`PARTITION_BY`, which writes `out/store=S001/day=20261205/data_0.idoc` (Hive folders) and the
+same bytes a COPY per group would. Order the records (`ORDER BY document_key, record_index`) so
+each file gets them in order; that sort holds the records at once, so on a tight memory budget a
+COPY per group with a `WHERE` uses less.
+
 | Function | Produces |
 |---|---|
 | `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field takes a DOUBLE's full text (`0.30000000000000004`) |
-| `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam` |
+| `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`; rows come in no particular order |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
 | `sap_idoc_encode_control(values)` | an `EDI_DC40` record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME, the rest stay blank) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
 | `sap_idoc_encode_sdata(offsets, lengths, values)` | `SDATA` from raw slices |

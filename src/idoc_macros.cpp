@@ -154,40 +154,49 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_number",
      {"rel", "structure", nullptr},
      {{nullptr, nullptr}},
+     // The numbers are computed on the keys alone (document_key, ord, segnam) and joined back to the
+     // user's rows: carrying every column -- a segment's 1000-character SDATA -- through the window,
+     // the joins and a final sort held ~14 GB for 3.6M segments (perf plan phase 4). Rows come in
+     // no particular order; ORDER BY document_key, segnum where it matters.
      // #65: the keys are checked here, in the row number every later step needs, so a bad key is
      // reported as such -- never numbered by physical row order or mistaken for an orphan.
-     "WITH s0 AS (SELECT * EXCLUDE (segnum, psgnum, hlevel), "
-     "                   CASE WHEN document_key IS NULL "
-     "                        THEN error('sap_idoc_number: segment ' || segnam || ' has no document_key (NULL)') "
-     "                        WHEN ord IS NULL "
-     "                        THEN error('sap_idoc_number: document ' || document_key || ': segment ' || segnam "
-     "                                   || ' has no ord (NULL)') "
-     "                        WHEN count(*) OVER (PARTITION BY document_key, ord) > 1 "
-     "                        THEN error('sap_idoc_number: document ' || document_key || ': ord ' || ord "
-     "                                   || ' is given to ' || count(*) OVER (PARTITION BY document_key, ord) "
-     "                                   || ' segments; ord must be unique within a document') "
-     "                        ELSE row_number() OVER (PARTITION BY document_key ORDER BY ord) END AS __segnum "
-     "            FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
-     "                  SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)), "
+     // The source is read twice -- its keys for the numbers, then its rows to attach them to: one
+     // CTE used twice would be materialized, every column of every row in memory.
+     "WITH k AS (SELECT document_key AS __dk, ord AS __ord, segnam AS __segnam, "
+     "                  CASE WHEN document_key IS NULL "
+     "                       THEN error('sap_idoc_number: segment ' || segnam || ' has no document_key (NULL)') "
+     "                       WHEN ord IS NULL "
+     "                       THEN error('sap_idoc_number: document ' || document_key || ': segment ' || segnam "
+     "                                  || ' has no ord (NULL)') "
+     "                       WHEN count(*) OVER (PARTITION BY document_key, ord) > 1 "
+     "                       THEN error('sap_idoc_number: document ' || document_key || ': ord ' || ord "
+     "                                  || ' is given to ' || count(*) OVER (PARTITION BY document_key, ord) "
+     "                                  || ' segments; ord must be unique within a document') "
+     "                       ELSE row_number() OVER (PARTITION BY document_key ORDER BY ord) END AS __segnum "
+     "           FROM query(erpl_idoc_source_sql(rel, false))), "
      "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
      "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(erpl_idoc_source_sql(structure, false))), "
-     "     j AS (SELECT s0.*, st.__parseg, st.__hlevel FROM s0 LEFT JOIN st ON st.__seg = s0.segnam), "
-     "     par AS (SELECT c.document_key AS __dk, c.__segnum AS __sn, max(p.__segnum) AS __psg "
-     "             FROM j c JOIN j p ON p.document_key = c.document_key AND p.segnam = c.__parseg "
-     "                              AND p.__segnum < c.__segnum "
-     "             WHERE c.__parseg <> '' GROUP BY ALL) "
-     "SELECT j.* EXCLUDE (__segnum, __parseg, __hlevel), "
-     "       CAST(j.__segnum AS INTEGER) AS segnum, "
-     "       CAST(CASE WHEN j.__hlevel IS NULL "
-     "                 THEN error('sap_idoc_number: document ' || j.document_key || ': segment ' || j.segnam || "
-     "                            ' is not in the structure') "
-     "                 WHEN j.__parseg = '' THEN 0 "
-     "                 ELSE coalesce(par.__psg, error('sap_idoc_number: document ' || j.document_key || "
-     "                      ': segment ' || j.segnam || ' (position ' || j.__segnum || ') comes before its parent ' "
-     "                      || j.__parseg)) END AS INTEGER) AS psgnum, "
-     "       j.__hlevel AS hlevel "
-     "FROM j LEFT JOIN par ON par.__dk = j.document_key AND par.__sn = j.__segnum "
-     "ORDER BY j.document_key, j.__segnum"},
+     "     j AS (SELECT k.*, st.__parseg, st.__hlevel FROM k LEFT JOIN st ON st.__seg = k.__segnam), "
+     // the nearest earlier segment of the parent's type: one ASOF LEFT JOIN over all segments,
+     // O(n log n) -- pairing every child with every earlier parent was quadratic in a large document,
+     // and a separate join back to the parents misled DuckDB's estimates (perf plan phase 4)
+     "     nums AS ( "
+     "       SELECT j.__dk, j.__ord, CAST(j.__segnum AS INTEGER) AS __n_segnum, "
+     "              CAST(CASE WHEN j.__hlevel IS NULL "
+     "                        THEN error('sap_idoc_number: document ' || j.__dk || ': segment ' || j.__segnam || "
+     "                                   ' is not in the structure') "
+     "                        WHEN j.__parseg = '' THEN 0 "
+     "                        ELSE coalesce(p.__psg, error('sap_idoc_number: document ' || j.__dk || "
+     "                             ': segment ' || j.__segnam || ' (position ' || j.__segnum || ') comes before its parent ' "
+     "                             || j.__parseg)) END AS INTEGER) AS __n_psgnum, "
+     "              j.__hlevel AS __n_hlevel "
+     "       FROM j ASOF LEFT JOIN (SELECT __dk AS __pdk, __segnam AS __pseg, __segnum AS __psg FROM j) p "
+     "         ON p.__pdk = j.__dk AND p.__pseg = j.__parseg AND p.__psg < j.__segnum) "
+"SELECT s0.*, nums.__n_segnum AS segnum, nums.__n_psgnum AS psgnum, nums.__n_hlevel AS hlevel "
+     "FROM (SELECT * EXCLUDE (segnum, psgnum, hlevel) "
+     "      FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
+     "            SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)) s0 "
+     "JOIN nums ON nums.__dk = s0.document_key AND nums.__ord = s0.ord"},
     // #39: decode a table of records (sap_idoc_read_raw shape) by name.
     {DEFAULT_SCHEMA,
      "sap_idoc_decode_fields",

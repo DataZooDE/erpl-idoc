@@ -176,6 +176,10 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 	const auto records = UnifiedVectorFormat::GetData<string_t>(vdata);
 
 	QueryContext qc(context.client);
+	// a chunk's records go into one buffer and one write (perf plan phase 4): a write per record and
+	// per line break was a system call each
+	std::string out;
+	out.reserve(input.size() * (erpl_idoc::DATA_RECORD_LEN + term_len));
 	for (idx_t row = 0; row < input.size(); row++) {
 		auto idx = vdata.sel->get_index(row);
 		const auto record_no = ++state.records_seen;
@@ -188,6 +192,37 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 			    "it before the COPY",
 			    (unsigned long long)record_no);
 		}
+		// A pure-ASCII record without line breaks -- the common case -- takes one scan and byte
+		// operations; anything else (multi-byte text, errors) the general path below (perf plan phase 4).
+		{
+			const char *p = records[idx].GetData();
+			const idx_t n = records[idx].GetSize();
+			bool plain = n >= erpl_idoc::DATA_HEADER_LEN;
+			for (idx_t k = 0; plain && k < n; k++) {
+				const unsigned char c = static_cast<unsigned char>(p[k]);
+				plain = c < 0x80 && c != '\n' && c != '\r';
+			}
+			if (plain && (!bind.validate || n == erpl_idoc::CONTROL_RECORD_LEN || n == erpl_idoc::DATA_RECORD_LEN)) {
+				const bool control = memcmp(p, "EDI_DC", 6) == 0;
+				idx_t width = n;
+				if (!bind.segment_lengths.empty() && !control) {
+					idx_t seg_len = 30;
+					while (seg_len > 0 && p[seg_len - 1] == ' ') {
+						seg_len--;
+					}
+					auto it = bind.segment_lengths.find(StringUtil::Upper(std::string(p, seg_len)));
+					if (it != bind.segment_lengths.end()) {
+						width = erpl_idoc::DATA_HEADER_LEN + it->second;
+					}
+				}
+				out.append(p, std::min<idx_t>(n, width));
+				if (width > n) {
+					out.append(width - n, ' ');
+				}
+				out.append(term, term_len);
+				continue;
+			}
+		}
 		std::string rec = records[idx].GetString();
 		if (term_len && rec.find_first_of("\r\n") != std::string::npos) {
 			// one record per line: a line break inside a value would split the record (#61)
@@ -199,10 +234,12 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 			    "file with one record per line; remove line breaks from the values",
 			    (unsigned long long)record_no, segnam);
 		}
-		const bool chars = erpl_idoc::IsCharWidth(rec, erpl_idoc::NominalRecordLen(rec));
+		// measured once: whether the record is multi-byte UTF-8, and its character count
+		const size_t multibyte = erpl_idoc::Utf8MultibyteChars(rec);
+		const bool chars = rec.size() != erpl_idoc::NominalRecordLen(rec) && multibyte != std::string::npos;
 		if (bind.validate) {
 			// bytes, or characters for a record in character widths (#45)
-			auto n = chars ? erpl_idoc::TextWidth(rec) : rec.size();
+			auto n = chars ? multibyte : rec.size();
 			if (chars ? n != erpl_idoc::NominalRecordLen(rec)
 			          : (n != erpl_idoc::CONTROL_RECORD_LEN && n != erpl_idoc::DATA_RECORD_LEN)) {
 				throw InvalidInputException(
@@ -215,19 +252,27 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 			throw InvalidInputException(
 			    "COPY (FORMAT sap_idoc): a record holds multi-byte UTF-8 characters, so it is %llu bytes for "
 			    "%llu characters and has no place in a fixed-width file; pass framing 'lf' or 'crlf'",
-			    (unsigned long long)rec.size(), (unsigned long long)erpl_idoc::TextWidth(rec));
+			    (unsigned long long)rec.size(),
+			    (unsigned long long)(multibyte == std::string::npos ? rec.size() : multibyte));
 		}
 		if (!bind.segment_lengths.empty() && !erpl_idoc::IsControlRecord(rec)) {
-			auto segnam = erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec, erpl_idoc::EDI_DD40_FIELDS[0]));
+			// the segment name: its bytes when the record's header is ASCII, as it always is in practice
+			bool ascii_header = rec.size() >= erpl_idoc::DATA_HEADER_LEN;
+			for (idx_t k = 0; ascii_header && k < erpl_idoc::DATA_HEADER_LEN; k++) {
+				ascii_header = static_cast<unsigned char>(rec[k]) < 0x80;
+			}
+			auto segnam = ascii_header ? erpl_idoc::RTrim(rec.substr(0, 30))
+			                           : erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec, erpl_idoc::EDI_DD40_FIELDS[0]));
 			auto it = bind.segment_lengths.find(StringUtil::Upper(segnam));
 			if (it != bind.segment_lengths.end()) {
-				rec = erpl_idoc::FitWidth(rec, erpl_idoc::DATA_HEADER_LEN + it->second);
+				rec = erpl_idoc::FitWidthKnown(rec, erpl_idoc::DATA_HEADER_LEN + it->second, multibyte);
 			}
 		}
-		WriteAll(*state.handle, qc, rec.data(), rec.size());
-		if (term_len) {
-			WriteAll(*state.handle, qc, term, term_len);
-		}
+		out.append(rec);
+		out.append(term, term_len);
+	}
+	if (!out.empty()) {
+		WriteAll(*state.handle, qc, out.data(), out.size());
 	}
 }
 

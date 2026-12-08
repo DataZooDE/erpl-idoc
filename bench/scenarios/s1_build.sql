@@ -44,6 +44,7 @@ SELECT document_key, receipt_no * 10000 + 9999, 'E1WPB06',
 FROM receipts;
 CREATE OR REPLACE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', getvariable('structure'));
 CREATE OR REPLACE TABLE outbound AS
+-- no ORDER BY: each file's COPY below picks its document and orders it
 SELECT * FROM (
   SELECT document_key, 0 AS record_index, 'C' AS record_type,
          sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'WPUBON01', mestyp: 'WPUBON',
@@ -53,7 +54,9 @@ SELECT * FROM (
   FROM idocs
   UNION ALL
   SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, sdata)
-  FROM numbered)
-ORDER BY document_key, record_index;
+  FROM numbered);
+-- one file per store and day. A single COPY ... PARTITION_BY (store, day) writes the same files
+-- (byte for byte, in Hive folders) much faster, but sorts every record at once: more memory
+-- than the 1.5 GB this bench allows
 .read {D}/copy_files.sql
 SELECT 'CHECK', count(*) FROM glob('{D}/out/*.idoc');

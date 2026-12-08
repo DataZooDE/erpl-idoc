@@ -87,6 +87,8 @@ size_t TextWidth(const std::string &s);
 std::string SliceField(const std::string &s, size_t nominal, size_t offset, size_t length);
 
 // Pads `s` with blanks, or cuts it, to `width` units (characters for multi-byte UTF-8).
+// FitWidth with the string already measured: `chars` is Utf8MultibyteChars(s).
+std::string FitWidthKnown(const std::string &s, size_t width, size_t chars);
 std::string FitWidth(const std::string &s, size_t width);
 
 // The nominal width of a record: 524 for a control record, else 1063.

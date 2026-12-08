@@ -37,8 +37,13 @@ The generators vary DOCNUM, ARCKEY, partners and business values at known offset
   baseline cannot take the machine down.
 - Results are appended to `build/bench/report.tsv`.
 
-Budgets are in `bench/budgets.json`. Every step has a memory budget of 2 GB. Time budgets are set
-by the phase that improves the step.
+Budgets are in `bench/budgets.json`. Every step has a memory budget of 2 GB, with one measured
+exception: a step that stores millions of 1 KB records in a table (S1/build, S1/report) peaks near
+4.5 GB at 16 threads because of DuckDB's parallel insert alone -- a plain
+`CREATE TABLE t AS SELECT * FROM segments` (3.6M rows, no erpl_idoc function) measured 4.5 GB.
+Those steps have 5 GB; fewer threads (`SET threads`) lower it. `S3/decoders_prep` only builds a
+table for the next step and has no memory budget. Time budgets are set by the phase that improves
+the step.
 
 ## Results
 
@@ -46,18 +51,18 @@ Release build, 32-core machine, `threads=16`.
 
 | Step | Baseline (main 05abaef, 2026-12-08) | After |
 |---|---|---|
-| S1/build | 62.5 s, **14.5 GB** | |
+| S1/build | 62.5 s, **14.5 GB** | 61 s, 4.7 GB (phase 4: encode 94 s -> 15 s, number 19.5 s/14 GB -> 4.4 s; the rest is DuckDB storing 3.6M 1 KB rows, see below) |
 | S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | **4.9 s, 319 MB** (streaming validate, phase 1) |
 | S1/report | 17.8 s, 3.1 GB | 16.6 s, **1.0 GB** (phase 3: decode, then join -- as example 03 does) |
 | S2/inventory | 2.9 s, 0.7 GB | |
 | S2/search | 0.5 s, 0.2 GB | |
 | S2/validate | fails: no `filename` column before #71; after #71 killed past 24 GB | **23.5 s, 315 MB** (phase 1) |
-| S3/read | 3.3 s (225 MB/s), 84 MB | **0.70 s** (1.1 GB/s; phase 3b: one file read by several threads) |
-| S3/typed_parquet | 20.6 s, 0.3 GB | 5.7 s (phase 3), **1.45 s**, 0.4 GB (phase 3b) |
+| S3/read | 3.3 s (225 MB/s), 84 MB | 0.70 s (phase 3b), **0.31 s**, 2.4 GB/s (phase 4: each line measured once) |
+| S3/typed_parquet | 20.6 s, 0.3 GB | 5.7 s (phase 3), 1.45 s (phase 3b), **0.91 s** (phase 4) |
 | S3/decode_json | 107.9 s, 0.5 GB | 17.2 s (phase 2), **9.6 s**, 1.6 GB (phase 3b, 8 threads) |
-| S3/roundtrip | 29.3 s, 2.8 GB | 27 s, **96 MB** (phase 3b: readers keep file order, no sort needed) |
+| S3/roundtrip | 29.3 s, 2.8 GB | 27 s, 96 MB (phase 3b: no sort needed), **7.2 s** (phase 4: each record measured once) |
 | S3/decoders (added in phase 2) | 5.5 s | **0.97 s** (phase 2) |
-| S3/read_long (added in phase 3) | 24.6 s | 5.1 s (phase 3), **1.2 s** (phase 3b) |
+| S3/read_long (added in phase 3) | 24.6 s | 5.1 s (phase 3), 1.2 s (phase 3b), **0.59 s** (phase 4) |
 
 Two findings of the baseline beyond the plan:
 - Line-framed UTF-8 files read about 7× slower than fixed-width ones: 225 MB/s against ~1.7 GB/s.

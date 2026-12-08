@@ -85,16 +85,35 @@ static void EncodeSdataFun(DataChunk &args, ExpressionState &state, Vector &resu
 }
 
 // sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata) -> BLOB(1063)
+// Reads the argument vectors directly instead of a Value per argument and row (perf plan phase 4).
+// A NULL text is empty and a NULL number 0, as before.
 static void EncodeDataRecordFun(DataChunk &args, ExpressionState &state, Vector &result) {
-	for (idx_t row = 0; row < args.size(); row++) {
-		static const char *fun = "sap_idoc_encode_data_record";
-		auto segnam = ValStr(args.data[0].GetValue(row));
-		auto mandt = ValStr(args.data[1].GetValue(row));
-		auto docnum = ValI64(args.data[2].GetValue(row));
-		auto segnum = ValI64(args.data[3].GetValue(row));
-		auto psgnum = ValI64(args.data[4].GetValue(row));
-		auto hlevel = ValI64(args.data[5].GetValue(row));
-		auto sdata = ValStr(args.data[6].GetValue(row));
+	static const char *fun = "sap_idoc_encode_data_record";
+	const idx_t count = args.size();
+	UnifiedVectorFormat f[7];
+	for (idx_t i = 0; i < 7; i++) {
+		args.data[i].ToUnifiedFormat(count, f[i]);
+	}
+	auto text = [&](idx_t col, idx_t row) {
+		auto idx = f[col].sel->get_index(row);
+		return f[col].validity.RowIsValid(idx) ? UnifiedVectorFormat::GetData<string_t>(f[col])[idx].GetString()
+		                                       : std::string();
+	};
+	auto number = [&](idx_t col, idx_t row) -> int64_t {
+		auto idx = f[col].sel->get_index(row);
+		return f[col].validity.RowIsValid(idx) ? UnifiedVectorFormat::GetData<int64_t>(f[col])[idx] : 0;
+	};
+	const bool constant = count == 1 && args.AllConstant();
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto out = duckdb_compat::FlatData<string_t>(result);
+	for (idx_t row = 0; row < count; row++) {
+		auto segnam = text(0, row);
+		auto mandt = text(1, row);
+		auto docnum = number(2, row);
+		auto segnum = number(3, row);
+		auto psgnum = number(4, row);
+		auto hlevel = number(5, row);
+		auto sdata = text(6, row);
 		CheckText(fun, "SEGNAM", segnam, 30);
 		CheckText(fun, "MANDT", mandt, 3);
 		CheckNumber(fun, "DOCNUM", docnum, 9999999999999999LL);
@@ -105,10 +124,9 @@ static void EncodeDataRecordFun(DataChunk &args, ExpressionState &state, Vector 
 			throw InvalidInputException("%s: SDATA is %llu characters, the field holds 1000", fun,
 			                            (unsigned long long)CharLength(sdata));
 		}
-		auto rec = EncodeDataRecord(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata);
-		result.SetValue(row, Value::BLOB_RAW(rec));
+		out[row] = StringVector::AddStringOrBlob(result, EncodeDataRecord(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata));
 	}
-	if (args.size() == 1) {
+	if (constant) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
 }

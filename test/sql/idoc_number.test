@@ -107,3 +107,41 @@ statement error
 SELECT * FROM sap_idoc_number('null_doc', 'test/fixtures/flight_ext.structure.csv');
 ----
 segment E1SBO_CRE has no document_key (NULL)
+
+# --- one large document (perf plan phase 4): a store's POS day as a single IDoc, 100,000
+#     segments. Each segment's parent is the nearest earlier segment of the parent's type --
+#     computed here independently with a window. Within a 512 MB memory limit and no spilling:
+#     the parent lookup must not pair every child with every earlier parent.
+statement ok
+CREATE TABLE pos_day AS
+WITH r(n) AS (SELECT * FROM range(1, 10001)),
+     segs AS (
+  SELECT n * 100 AS ord, 'E1WPB01' AS segnam FROM r
+  UNION ALL SELECT n * 100 + 10 * k, 'E1WPB02' FROM r, range(1, 5) t(k)
+  UNION ALL SELECT n * 100 + 10 * k + 1, 'E1WPB03' FROM r, range(1, 5) t(k)
+  UNION ALL SELECT n * 100 + 99, 'E1WPB06' FROM r)
+SELECT 1 AS document_key, ord, segnam FROM segs;
+
+statement ok
+CREATE TABLE pos_expected AS
+SELECT ord, segnam, row_number() OVER (ORDER BY ord) AS segnum,
+       CASE segnam WHEN 'E1WPB01' THEN 0
+                   WHEN 'E1WPB03' THEN max(CASE WHEN segnam = 'E1WPB02' THEN rn END) OVER w
+                   ELSE max(CASE WHEN segnam = 'E1WPB01' THEN rn END) OVER w END AS psgnum
+FROM (SELECT *, row_number() OVER (ORDER BY ord) AS rn FROM pos_day)
+WINDOW w AS (ORDER BY ord ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING);
+
+statement ok
+SET memory_limit = '512MB';
+
+statement ok
+SET temp_directory = '';
+
+query II
+SELECT count(*), count(*) FILTER (WHERE n.segnum IS DISTINCT FROM e.segnum OR n.psgnum IS DISTINCT FROM e.psgnum)
+FROM sap_idoc_number('pos_day', 'test/fixtures/idocs/WPUBON01.structure.csv') n JOIN pos_expected e USING (ord);
+----
+100000	0
+
+statement ok
+RESET memory_limit;
