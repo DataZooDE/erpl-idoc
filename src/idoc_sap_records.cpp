@@ -17,6 +17,7 @@
 #include "duckdb_compat.hpp"
 #include "idoc_doc.hpp"
 #include "idoc_functions.hpp"
+#include "idoc_sap_options.hpp"
 
 #include <deque>
 
@@ -77,21 +78,7 @@ void FetchBatch(ClientContext &context, Edid4Local &l, idx_t count) {
 		// the caller's session settings (backend, trace, read-table options) apply to the batches too
 		l.con->context->config.user_settings = context.config.user_settings;
 	}
-	// OPTIONS lines of at most 72 characters; a token never spans two lines
-	vector<std::string> lines {"DOCNUM IN ("};
-	for (idx_t i = 0; i < count; i++) {
-		std::string doc;
-		for (char c : l.pending[i]) {
-			if (StringUtil::CharacterIsAlphaNumeric(c)) {
-				doc += c;
-			}
-		}
-		auto token = "'" + doc + "'" + (i + 1 < count ? " ," : " )");
-		if (lines.back().size() + 1 + token.size() > 72) {
-			lines.emplace_back();
-		}
-		lines.back() += (lines.back().empty() ? "" : " ") + token;
-	}
+	auto lines = erpl_idoc::Edid4OptionLines(l.pending, count);
 	std::string options;
 	for (auto &line : lines) {
 		options += (options.empty() ? "" : ", ") + std::string("{'TEXT': ") + Lit(line) + "}";
