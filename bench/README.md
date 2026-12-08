@@ -52,12 +52,12 @@ Release build, 32-core machine, `threads=16`.
 | S2/inventory | 2.9 s, 0.7 GB | |
 | S2/search | 0.5 s, 0.2 GB | |
 | S2/validate | fails: no `filename` column before #71; after #71 killed past 24 GB | **23.5 s, 315 MB** (phase 1) |
-| S3/read | 3.3 s (225 MB/s), 84 MB | |
-| S3/typed_parquet | 20.6 s, 0.3 GB | **5.7 s**, 0.1 GB (phase 3: readers write vectors, project, slice once) |
-| S3/decode_json | 107.9 s, 0.5 GB | 17.2 s, 0.4 GB (vectorized decoders, phase 2; still one thread over one file, see phase 3b) |
-| S3/roundtrip | 29.3 s, 2.8 GB | |
+| S3/read | 3.3 s (225 MB/s), 84 MB | **0.70 s** (1.1 GB/s; phase 3b: one file read by several threads) |
+| S3/typed_parquet | 20.6 s, 0.3 GB | 5.7 s (phase 3), **1.45 s**, 0.4 GB (phase 3b) |
+| S3/decode_json | 107.9 s, 0.5 GB | 17.2 s (phase 2), **9.6 s**, 1.6 GB (phase 3b, 8 threads) |
+| S3/roundtrip | 29.3 s, 2.8 GB | 27 s, **96 MB** (phase 3b: readers keep file order, no sort needed) |
 | S3/decoders (added in phase 2) | 5.5 s | **0.97 s** (phase 2) |
-| S3/read_long (added in phase 3) | 24.6 s | **5.1 s** (phase 3) |
+| S3/read_long (added in phase 3) | 24.6 s | 5.1 s (phase 3), **1.2 s** (phase 3b) |
 
 Two findings of the baseline beyond the plan:
 - Line-framed UTF-8 files read about 7× slower than fixed-width ones: 225 MB/s against ~1.7 GB/s.

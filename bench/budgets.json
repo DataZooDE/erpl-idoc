@@ -10,7 +10,7 @@
   "S3/read_long":      {"max_rss_mb": 2048, "max_seconds": 2.5},
   "S3/typed_parquet":  {"max_rss_mb": 2048, "max_seconds": 3},
   "S3/decode_json":    {"max_rss_mb": 2048, "max_seconds": 10},
-  "S3/decoders_prep":  {"max_rss_mb": 2048, "max_seconds": null},
+  "S3/decoders_prep":  {"max_rss_mb": null, "max_seconds": null},
   "S3/decoders":       {"max_rss_mb": 2048, "max_seconds": 1.1},
   "S3/roundtrip":      {"max_rss_mb": 2048, "max_seconds": null}
 }

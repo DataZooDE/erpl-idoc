@@ -31,6 +31,14 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	                          LogicalTypeId::BOOLEAN, Value(true), OnTelemetryEnabled);
 	config.AddExtensionOption("erpl_telemetry_key", "PostHog project key for ERPL telemetry.",
 	                          LogicalTypeId::VARCHAR, Value(ERPL_TELEMETRY_KEY), OnTelemetryKey);
+	config.AddExtensionOption("erpl_idoc_split_bytes",
+	                          "Read an IDoc file of at least twice this many bytes with several threads, in ranges of "
+	                          "about this size cut at control records (0 = one thread per file).",
+	                          LogicalTypeId::BIGINT, Value::BIGINT(32 * 1024 * 1024));
+	config.AddExtensionOption("erpl_idoc_split_threads",
+	                          "At most this many threads read the ranges of a split IDoc file (0 = all of DuckDB's "
+	                          "threads); each thread of an order-keeping COPY or CREATE TABLE AS buffers its rows.",
+	                          LogicalTypeId::BIGINT, Value::BIGINT(8));
 }
 
 // Minimal M0 smoke function: proves the extension loads and registers.

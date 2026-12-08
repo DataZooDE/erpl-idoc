@@ -27,6 +27,8 @@ THREADS = int(os.environ.get("BENCH_THREADS", 16))
 # DuckDB's buffer pool caches up to 80% of RAM by default: without a limit, peak RSS measures cache,
 # not need. With it, a step passes its 2 GB memory budget only if it really runs in that much.
 MEMORY_LIMIT = os.environ.get("BENCH_MEMORY_LIMIT", "1536MB")
+# extra SQL run before every step, e.g. BENCH_EXTRA_SQL="SET erpl_idoc_split_bytes=0;" to compare
+EXTRA_SQL = os.environ.get("BENCH_EXTRA_SQL", "")
 
 
 def oracle(s):
@@ -75,7 +77,7 @@ def run_step(scen, step, sql_file):
     d = f"build/bench/{scen.lower()}"
     sql = open(os.path.join(ROOT, "bench/scenarios", sql_file), encoding="utf-8").read().replace("{D}", d)
     script = (f"LOAD '{EXT}';\nLOAD json;\nSET threads={THREADS};\nSET memory_limit='{MEMORY_LIMIT}';\n"
-              f"SET temp_directory='{d}/tmp';\n.mode list\n.headers off\n{sql}")
+              f"SET temp_directory='{d}/tmp';\n{EXTRA_SQL}\n.mode list\n.headers off\n{sql}")
     env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1")
     db = os.path.join(d, "bench.duckdb")
     start = time.monotonic()
