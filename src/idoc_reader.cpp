@@ -59,10 +59,17 @@ static void MaybeAddFilenameColumn(const IdocReadBindData &bind, vector<LogicalT
 // Init: build the parallel work queue (global) and the per-thread streamer (local).
 // Only the control reader may parse IDoc-XML (its records are self-describing);
 // data/raw operate on the flat form.
+static idx_t BaseColumns(ReaderKind kind) {
+	return kind == ReaderKind::DATA ? 8 : kind == ReaderKind::CONTROL ? 1 + EDI_DC40_FIELDS.size() : 4;
+}
+
 static unique_ptr<GlobalTableFunctionState> IdocInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<IdocReadBindData>();
-	return MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
-	                      bind.kind == ReaderKind::CONTROL);
+	auto g = MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
+	                        bind.kind == ReaderKind::CONTROL);
+	g->Cast<IdocGlobalState>().column_ids =
+	    IdocProjection(input, BaseColumns(bind.kind) + (bind.with_filename ? 1 : 0));
+	return g;
 }
 static unique_ptr<LocalTableFunctionState> IdocInitLocal(ExecutionContext &, TableFunctionInitInput &,
                                                          GlobalTableFunctionState *) {
@@ -91,6 +98,8 @@ static void ReadIdocScan(ClientContext &context, TableFunctionInput &data_p, Dat
 	auto &bind = data_p.bind_data->Cast<IdocReadBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
+	// column -> EDI_DD40 field: docnum, segnum, segnam, psgnum, hlevel, mandt (right-trimmed, not decoded)
+	static const idx_t header_field[] = {0, 2, 3, 0, 4, 5, 1};
 	idx_t out_row = 0;
 	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
 		auto &rec = l.pending;
@@ -98,17 +107,21 @@ static void ReadIdocScan(ClientContext &context, TableFunctionInput &data_p, Dat
 			IdocConsume(l); // sap_idoc_read only surfaces data records
 			continue;
 		}
-		output.SetValue(0, out_row, Value::BIGINT(rec.document_key));
-		output.SetValue(1, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[2])))); // DOCNUM
-		output.SetValue(2, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])))); // SEGNUM
-		output.SetValue(3, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[0])))); // SEGNAM
-		output.SetValue(4, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[4])))); // PSGNUM
-		output.SetValue(5, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[5])))); // HLEVEL
-		output.SetValue(6, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[1])))); // MANDT
-		output.SetValue(7, out_row,
-		                Value(erpl_idoc::DecodeText(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[6]), bind.encoding)));
-		if (bind.with_filename) {
-			output.SetValue(output.ColumnCount() - 1, out_row, Value(l.current_file));
+		l.slicer.Reset(rec.bytes, bind.encoding);
+		for (idx_t j = 0; j < g.column_ids.size(); j++) {
+			auto c = g.column_ids[j];
+			auto &v = output.data[j];
+			if (c == 0) {
+				duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.document_key;
+			} else if (c >= 1 && c <= 6) {
+				IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[header_field[c]], false, true));
+			} else if (c == 7) {
+				IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[6], true, false)); // SDATA, decoded
+			} else if (c == 8 && bind.with_filename) {
+				IdocPutString(v, out_row, {l.current_file.data(), l.current_file.size()});
+			} else {
+				FlatVector::SetNull(v, out_row, true);
+			}
 		}
 		IdocConsume(l);
 		out_row++;
@@ -145,6 +158,7 @@ static void ReadIdocControlScan(ClientContext &context, TableFunctionInput &data
 	auto &bind = data_p.bind_data->Cast<IdocReadBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
+	const idx_t nfields = EDI_DC40_FIELDS.size();
 	idx_t out_row = 0;
 	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
 		auto &rec = l.pending;
@@ -152,15 +166,20 @@ static void ReadIdocControlScan(ClientContext &context, TableFunctionInput &data
 			IdocConsume(l);
 			continue;
 		}
-		output.SetValue(0, out_row, Value::BIGINT(rec.document_key));
 		// IDoc-XML control values were already parsed as UTF-8 text; only flat bytes need decoding.
-		auto encoding = l.is_xml ? erpl_idoc::TextEncoding::UTF8 : bind.encoding;
-		for (idx_t i = 0; i < EDI_DC40_FIELDS.size(); i++) {
-			auto raw = erpl_idoc::DecodeText(GetFieldRaw(rec.bytes, EDI_DC40_FIELDS[i]), encoding);
-			output.SetValue(1 + i, out_row, Value(RTrim(raw)));
-		}
-		if (bind.with_filename) {
-			output.SetValue(output.ColumnCount() - 1, out_row, Value(l.current_file));
+		l.slicer.Reset(rec.bytes, l.is_xml ? erpl_idoc::TextEncoding::UTF8 : bind.encoding);
+		for (idx_t j = 0; j < g.column_ids.size(); j++) {
+			auto c = g.column_ids[j];
+			auto &v = output.data[j];
+			if (c == 0) {
+				duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.document_key;
+			} else if (c >= 1 && c <= nfields) {
+				IdocPutString(v, out_row, l.slicer.Field(EDI_DC40_FIELDS[c - 1], true, true));
+			} else if (c == nfields + 1 && bind.with_filename) {
+				IdocPutString(v, out_row, {l.current_file.data(), l.current_file.size()});
+			} else {
+				FlatVector::SetNull(v, out_row, true);
+			}
 		}
 		IdocConsume(l);
 		out_row++;
@@ -192,12 +211,22 @@ static void ReadIdocRawScan(ClientContext &context, TableFunctionInput &data_p, 
 	idx_t out_row = 0;
 	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
 		auto &rec = l.pending;
-		output.SetValue(0, out_row, Value::BIGINT(rec.document_key));
-		output.SetValue(1, out_row, Value::BIGINT(rec.record_index));
-		output.SetValue(2, out_row, Value(rec.is_control ? "C" : "D"));
-		output.SetValue(3, out_row, Value::BLOB_RAW(rec.bytes));
-		if (bind.with_filename) {
-			output.SetValue(output.ColumnCount() - 1, out_row, Value(l.current_file));
+		for (idx_t j = 0; j < g.column_ids.size(); j++) {
+			auto c = g.column_ids[j];
+			auto &v = output.data[j];
+			if (c == 0) {
+				duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.document_key;
+			} else if (c == 1) {
+				duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.record_index;
+			} else if (c == 2) {
+				IdocPutString(v, out_row, {rec.is_control ? "C" : "D", 1});
+			} else if (c == 3) {
+				duckdb_compat::FlatData<string_t>(v)[out_row] = StringVector::AddStringOrBlob(v, rec.bytes);
+			} else if (c == 4 && bind.with_filename) {
+				IdocPutString(v, out_row, {l.current_file.data(), l.current_file.size()});
+			} else {
+				FlatVector::SetNull(v, out_row, true);
+			}
 		}
 		IdocConsume(l);
 		out_row++;
@@ -223,6 +252,7 @@ static TableFunctionSet MakeReaderSet(const string &name, table_function_t scan,
 	TableFunctionSet set(duckdb_compat::FunctionName(name));
 	for (auto &first : vector<LogicalType> {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)}) {
 		TableFunction f(duckdb_compat::FunctionName(name), {first}, scan, bind, init, IdocInitLocal);
+		f.projection_pushdown = true; // only the columns a query reads are decoded
 		AddReaderParams(f);
 		set.AddFunction(std::move(f));
 	}

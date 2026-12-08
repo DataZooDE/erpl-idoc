@@ -48,15 +48,16 @@ Release build, 32-core machine, `threads=16`.
 |---|---|---|
 | S1/build | 62.5 s, **14.5 GB** | |
 | S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | **4.9 s, 319 MB** (streaming validate, phase 1) |
-| S1/report | 17.8 s, 3.1 GB | |
+| S1/report | 17.8 s, 3.1 GB | 16.6 s, **1.0 GB** (phase 3: decode, then join -- as example 03 does) |
 | S2/inventory | 2.9 s, 0.7 GB | |
 | S2/search | 0.5 s, 0.2 GB | |
 | S2/validate | fails: no `filename` column before #71; after #71 killed past 24 GB | **23.5 s, 315 MB** (phase 1) |
 | S3/read | 3.3 s (225 MB/s), 84 MB | |
-| S3/typed_parquet | 20.6 s, 0.3 GB | |
+| S3/typed_parquet | 20.6 s, 0.3 GB | **5.7 s**, 0.1 GB (phase 3: readers write vectors, project, slice once) |
 | S3/decode_json | 107.9 s, 0.5 GB | 17.2 s, 0.4 GB (vectorized decoders, phase 2; still one thread over one file, see phase 3b) |
 | S3/roundtrip | 29.3 s, 2.8 GB | |
 | S3/decoders (added in phase 2) | 5.5 s | **0.97 s** (phase 2) |
+| S3/read_long (added in phase 3) | 24.6 s | **5.1 s** (phase 3) |
 
 Two findings of the baseline beyond the plan:
 - Line-framed UTF-8 files read about 7× slower than fixed-width ones: 225 MB/s against ~1.7 GB/s.
