@@ -97,3 +97,10 @@ e2e_dod: debug
 corpus: debug
 	@FORMAT=$(or $(FORMAT),flat) REPEAT=$(or $(REPEAT),1) MIXED=$(or $(MIXED),0) \
 		bash scripts/gen_idoc_corpus.sh $(or $(OUT_DIR),corpus)
+# --- bench: realistic scenarios at volume, release build only (bench/README.md) ---------------
+.PHONY: bench_data bench
+bench_data:
+	python3 bench/gen_s1.py $(BENCH_S1) && python3 bench/gen_s2.py $(BENCH_S2) && python3 bench/gen_s3.py $(BENCH_S3)
+
+bench:
+	python3 bench/run.py $(SCEN) $(STEP)
