@@ -151,8 +151,10 @@ To reprocess a corrected booking, build a new IDoc for it, with a new unit ID, a
 
 ## What SAP stored
 
-`sap_idoc_sap_records` returns EDID4 in the shape of `sap_idoc_read_raw`. So "did SAP store what we
-sent?" is an `EXCEPT ALL` between two decodes, here of the passenger names:
+`sap_idoc_sap_records` returns EDID4 in the shape of `sap_idoc_read_raw`, for the IDocs the filter
+selects. It reads them `batch_size` IDocs per call (default 100), so a large selection never goes
+through SAP in one piece. So "did SAP store what we sent?" is an `EXCEPT ALL` between two decodes,
+here of the passenger names:
 
 ```sql
 SET VARIABLE our_first = (SELECT min(s.docnum) FROM idoc_status s JOIN sap_idoc_read_control('bookings.idoc') USING (arckey));
