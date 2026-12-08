@@ -322,7 +322,7 @@ Both directions work on **one basic type per XML document**:
 | `sap_idoc_sap_filter(mestyp, since, exclusive, docnum_from, docnum_to)` | the one constant filter the readers below take |
 | `sap_idoc_sap_control(filter)` | EDIDC: one row per IDoc, `upddat`/`updtim` typed |
 | `sap_idoc_sap_status(filter)` | EDIDS: the status history, `message` with SAP's variables filled in |
-| `sap_idoc_sap_records(filter)` | EDID4 in the shape of `sap_idoc_read_raw` (needs `/SAPDS/RFC_READ_TABLE2`) |
+| `sap_idoc_sap_records(filter [, batch_size])` | EDID4 in the shape of `sap_idoc_read_raw`, for the IDocs the filter selects, read `batch_size` IDocs per call (default 100; needs `/SAPDS/RFC_READ_TABLE2`) |
 
 ```sql
 COPY (SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'))) TO 'flight.dict.parquet';

@@ -241,26 +241,19 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "         '&', replace(trim(s.STAPA3), '\\', '\\\\')), '&', replace(trim(s.STAPA4), '\\', '\\\\'))) AS message "
      "FROM s WHERE s.DOCNUM IN (SELECT docnum FROM c) "
      "ORDER BY docnum, countr "},
-    // #41: EDID4 via /SAPDS/RFC_READ_TABLE2, in the sap_idoc_read_raw shape.
+    // #41: EDID4 via /SAPDS/RFC_READ_TABLE2, in the sap_idoc_read_raw shape. The IDocs are the ones
+    // the filter selects in EDIDC; their segments are read batch_size IDocs per call (perf plan
+    // phase 6, __erpl_idoc_sap_edid4), so a large selection never goes through SAP in one piece.
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_records",
      {"idoc_filter", nullptr},
-     {{nullptr, nullptr}},
-     "WITH r AS ( "
-     "  SELECT u.WA AS wa "
-     "  FROM sap_rfc_invoke('/SAPDS/RFC_READ_TABLE2', "
-     "         {'QUERY_TABLE': 'EDID4', "
-     "          'FIELDS': [{'FIELDNAME': 'DOCNUM'}, {'FIELDNAME': 'SEGNUM'}, {'FIELDNAME': 'SEGNAM'}, "
-     "                     {'FIELDNAME': 'PSGNUM'}, {'FIELDNAME': 'HLEVEL'}, {'FIELDNAME': 'SDATA'}], "
-     "          'OPTIONS': [{'TEXT': CASE WHEN idoc_filter['edid4_where'] = '' "
-     "                                    THEN error('sap_idoc_sap_records: the filter needs docnum_from / docnum_to') "
-     "                                    ELSE idoc_filter['edid4_where'] END}]}) x, "
-     "       UNNEST(x.TBLOUT2048) AS t(u)), "
+     {{"batch_size", "100"}, {nullptr, nullptr}},
+     "WITH c AS (SELECT docnum, mandt FROM sap_idoc_sap_control(idoc_filter)), "
+     "     r AS (SELECT wa FROM __erpl_idoc_sap_edid4((SELECT docnum FROM c ORDER BY docnum), batch_size)), "
      "     seg AS ( "
      "  SELECT substr(wa, 1, 16) AS docnum, substr(wa, 17, 6) AS segnum, trim(substr(wa, 23, 30)) AS segnam, "
      "         substr(wa, 53, 6) AS psgnum, substr(wa, 59, 2) AS hlevel, substr(wa, 61) AS sdata "
-     "  FROM r), "
-     "     c AS (SELECT docnum, mandt FROM sap_idoc_sap_control(idoc_filter)) "
+     "  FROM r) "
      "SELECT CAST(seg.docnum AS BIGINT) AS document_key, CAST(seg.segnum AS INTEGER) AS record_index, "
      "       'D' AS record_type, "
      "       sap_idoc_encode_data_record(seg.segnam, c.mandt, CAST(seg.docnum AS BIGINT), CAST(seg.segnum AS BIGINT), "
@@ -415,8 +408,8 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Read the status history of IDocs from SAP (EDIDS) over erpl_rfc, for one sap_idoc_sap_filter: one row "
 	    "per status record with statxt and stapa1..4 as stored, and 'message' with the variables filled in "
 	    "(&1..&4 and positional &). Requires erpl_rfc.",
-	    "Read IDoc data records from SAP (EDID4) over erpl_rfc, for a sap_idoc_sap_filter with a docnum range, "
-	    "in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
+	    "Read IDoc data records from SAP (EDID4) over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects, "
+	    "batch_size IDocs per call (default 100), in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
 	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
 	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "
 	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. Requires erpl_rfc.",
@@ -438,7 +431,8 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "'2026-12-01 00:00:00'));",
 	    "SELECT docnum, status, message FROM sap_idoc_sap_status(sap_idoc_sap_filter(docnum_from := '42', "
 	    "docnum_to := '42'));",
-	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'));",
+	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'), "
+	    "batch_size := 100);",
 	    "CREATE TABLE sent AS SELECT * FROM sap_idoc_send_records('outbound', unit := 'bgrfc', confirm := false);",
 	    "SELECT * FROM sap_idoc_send('orders.idoc', unit := 'trfc');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
