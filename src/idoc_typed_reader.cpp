@@ -132,8 +132,10 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
 static unique_ptr<GlobalTableFunctionState> ReadSegmentInitGlobal(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<ReadSegmentBindData>();
-	return MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
-	                      /*allow_xml_control=*/false);
+	auto g = MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
+	                        /*allow_xml_control=*/false);
+	g->Cast<IdocGlobalState>().column_ids = IdocProjection(input, 2 + bind.fields.size() + (bind.with_filename ? 1 : 0));
+	return g;
 }
 static unique_ptr<LocalTableFunctionState> TypedInitLocal(ExecutionContext &, TableFunctionInitInput &,
                                                           GlobalTableFunctionState *) {
@@ -150,41 +152,51 @@ static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, 
 	auto &bind = data_p.bind_data->Cast<ReadSegmentBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
+	const idx_t nfields = bind.fields.size();
 	idx_t out_row = 0;
 	while (out_row < STANDARD_VECTOR_SIZE && IdocPeek(context, g, l)) {
 		auto &rec = l.pending;
-		if (rec.is_control || RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[0])) != bind.segnam) { // SEGNAM
+		if (rec.is_control) {
 			IdocConsume(l);
 			continue;
 		}
-		auto sdata = GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[6]); // 1000-byte SDATA
-		output.SetValue(0, out_row, Value::BIGINT(rec.document_key));
-		output.SetValue(1, out_row, Value(RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])))); // SEGNUM
-		for (idx_t i = 0; i < bind.fields.size(); i++) {
-			auto &f = bind.fields[i];
-			std::string raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
-			// decode per the source codepage, then trim trailing pad spaces
-			auto text = erpl_idoc::DecodeText(raw, bind.encoding);
-			if (f.kind == TypedFieldRule::Kind::TEXT) {
-				output.SetValue(2 + i, out_row, Value(RTrim(text)));
-				continue;
-			}
-			Value value;
-			if (!ParseTypedValue(f, text, value)) {
-				if (bind.strict) {
-					throw InvalidInputException(
-					    "sap_idoc_read_segment: field '%s' (%s) has invalid value '%s' (expected %s) in segment %s #%s "
-					    "of document %d in '%s'; pass strict := false to read it as NULL",
-					    f.name, f.datatype, RTrim(text), ExpectedShape(f), bind.segnam,
-					    SegnumText(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])), static_cast<int64_t>(rec.document_key),
-					    l.current_file);
-				}
-				value = Value(f.type);
-			}
-			output.SetValue(2 + i, out_row, value);
+		l.slicer.Reset(rec.bytes, bind.encoding);
+		auto segnam = l.slicer.Field(EDI_DD40_FIELDS[0], false, true);
+		if (segnam.size != bind.segnam.size() || memcmp(segnam.data, bind.segnam.data(), segnam.size) != 0) {
+			IdocConsume(l);
+			continue;
 		}
-		if (bind.with_filename) {
-			output.SetValue(output.ColumnCount() - 1, out_row, Value(l.current_file));
+		for (idx_t j = 0; j < g.column_ids.size(); j++) {
+			auto c = g.column_ids[j];
+			auto &v = output.data[j];
+			if (c == 0) {
+				duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.document_key;
+			} else if (c == 1) {
+				IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[3], false, true)); // SEGNUM
+			} else if (c >= 2 && c < 2 + nfields) {
+				auto &f = bind.fields[c - 2];
+				if (f.kind == TypedFieldRule::Kind::TEXT) {
+					IdocPutString(v, out_row, l.slicer.SdataField(f.offset, f.length, true));
+					continue;
+				}
+				auto cut = l.slicer.SdataField(f.offset, f.length, false);
+				std::string text(cut.data, cut.size);
+				if (!IdocWriteTyped(f, text, v, out_row)) {
+					if (bind.strict) {
+						throw InvalidInputException(
+						    "sap_idoc_read_segment: field '%s' (%s) has invalid value '%s' (expected %s) in segment %s #%s "
+						    "of document %d in '%s'; pass strict := false to read it as NULL",
+						    f.name, f.datatype, RTrim(text), ExpectedShape(f), bind.segnam,
+						    SegnumText(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3])),
+						    static_cast<int64_t>(rec.document_key), l.current_file);
+					}
+					FlatVector::SetNull(v, out_row, true);
+				}
+			} else if (c == 2 + nfields && bind.with_filename) {
+				IdocPutString(v, out_row, {l.current_file.data(), l.current_file.size()});
+			} else {
+				FlatVector::SetNull(v, out_row, true);
+			}
 		}
 		IdocConsume(l);
 		out_row++;
@@ -272,8 +284,10 @@ static unique_ptr<FunctionData> ReadFieldsBind(ClientContext &context, TableFunc
 static unique_ptr<GlobalTableFunctionState> ReadFieldsInitGlobal(ClientContext &context,
                                                                  TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<ReadFieldsBindData>();
-	return MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
-	                      /*allow_xml_control=*/false);
+	auto g = MakeIdocGlobal(context, bind.files, bind.lenient, bind.has_framing_override, bind.framing_override,
+	                        /*allow_xml_control=*/false);
+	g->Cast<IdocGlobalState>().column_ids = IdocProjection(input, 9 + (bind.with_filename ? 1 : 0));
+	return g;
 }
 
 static void ReadFieldsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -287,40 +301,70 @@ static void ReadFieldsScan(ClientContext &context, TableFunctionInput &data_p, D
 			IdocConsume(l);
 			continue;
 		}
-		auto segnam = RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[0]));
+		l.slicer.Reset(rec.bytes, bind.encoding);
+		auto segnam_cut = l.slicer.Field(EDI_DD40_FIELDS[0], false, true);
+		std::string segnam(segnam_cut.data, segnam_cut.size);
 		auto it = bind.fields_by_seg.find(segnam);
 		bool known = (it != bind.fields_by_seg.end());
 		if (!known && !bind.include_unknown) {
 			IdocConsume(l);
 			continue;
 		}
-		auto sdata = GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[6]);  // SDATA(1000)
-		auto segnum = RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[3]));
-		auto psgnum = RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[4]));
-		auto hlevel = RTrim(GetFieldRaw(rec.bytes, EDI_DD40_FIELDS[5]));
 		idx_t nfields = known ? it->second.size() : 1;
 		while (l.field_cursor < nfields && out_row < STANDARD_VECTOR_SIZE) {
-			output.SetValue(0, out_row, Value::BIGINT(rec.document_key));
-			output.SetValue(1, out_row, Value(segnum));
-			output.SetValue(2, out_row, Value(psgnum));
-			output.SetValue(3, out_row, Value(hlevel));
-			output.SetValue(4, out_row, Value(segnam));
-			if (known) {
-				auto &f = it->second[l.field_cursor];
-				output.SetValue(5, out_row, Value::INTEGER(static_cast<int32_t>(f.field_pos)));
-				output.SetValue(6, out_row, Value(f.name));
-				output.SetValue(7, out_row, f.datatype.empty() ? Value(LogicalType::VARCHAR) : Value(f.datatype));
-				std::string raw = erpl_idoc::SliceField(sdata, erpl_idoc::SDATA_LEN, f.offset, f.length);
-				output.SetValue(8, out_row, Value(RTrim(erpl_idoc::DecodeText(raw, bind.encoding))));
-			} else {
-				// Segment not in the dictionary: one row with the raw trimmed SDATA.
-				output.SetValue(5, out_row, Value(LogicalType::INTEGER));
-				output.SetValue(6, out_row, Value(LogicalType::VARCHAR));
-				output.SetValue(7, out_row, Value(LogicalType::VARCHAR));
-				output.SetValue(8, out_row, Value(RTrim(erpl_idoc::DecodeText(sdata, bind.encoding))));
-			}
-			if (bind.with_filename) {
-				output.SetValue(output.ColumnCount() - 1, out_row, Value(l.current_file));
+			const TypedFieldRule *f = known ? &it->second[l.field_cursor] : nullptr;
+			for (idx_t j = 0; j < g.column_ids.size(); j++) {
+				auto c = g.column_ids[j];
+				auto &v = output.data[j];
+				switch (c) {
+				case 0:
+					duckdb_compat::FlatData<int64_t>(v)[out_row] = rec.document_key;
+					break;
+				case 1:
+					IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[3], false, true));
+					break;
+				case 2:
+					IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[4], false, true));
+					break;
+				case 3:
+					IdocPutString(v, out_row, l.slicer.Field(EDI_DD40_FIELDS[5], false, true));
+					break;
+				case 4:
+					IdocPutString(v, out_row, {segnam.data(), segnam.size()});
+					break;
+				case 5:
+					if (f) {
+						duckdb_compat::FlatData<int32_t>(v)[out_row] = static_cast<int32_t>(f->field_pos);
+					} else {
+						FlatVector::SetNull(v, out_row, true);
+					}
+					break;
+				case 6:
+					if (f) {
+						IdocPutString(v, out_row, {f->name.data(), f->name.size()});
+					} else {
+						FlatVector::SetNull(v, out_row, true);
+					}
+					break;
+				case 7:
+					if (f && !f->datatype.empty()) {
+						IdocPutString(v, out_row, {f->datatype.data(), f->datatype.size()});
+					} else {
+						FlatVector::SetNull(v, out_row, true);
+					}
+					break;
+				case 8:
+					// a segment not in the dictionary: one row with the whole SDATA, trimmed
+					IdocPutString(v, out_row, f ? l.slicer.SdataField(f->offset, f->length, true)
+					                            : l.slicer.SdataField(0, erpl_idoc::SDATA_LEN, true));
+					break;
+				default:
+					if (c == 9 && bind.with_filename) {
+						IdocPutString(v, out_row, {l.current_file.data(), l.current_file.size()});
+					} else {
+						FlatVector::SetNull(v, out_row, true);
+					}
+				}
 			}
 			l.field_cursor++;
 			out_row++;
@@ -341,6 +385,7 @@ void RegisterIdocTypedReaderFunctions(ExtensionLoader &loader) {
 			TableFunction f("sap_idoc_read_segment", {first, LogicalType::VARCHAR, LogicalType::VARCHAR},
 			                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadSegmentScan),
 	                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadSegmentBind), ReadSegmentInitGlobal, TypedInitLocal);
+			f.projection_pushdown = true; // only the columns a query reads are decoded
 			duckdb_compat::AddNamedParameter(f, "filename", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "encoding", LogicalType::VARCHAR);
 			duckdb_compat::AddNamedParameter(f, "lenient", LogicalType::BOOLEAN);
@@ -369,6 +414,7 @@ void RegisterIdocTypedReaderFunctions(ExtensionLoader &loader) {
 			TableFunction f("sap_idoc_read_fields", {first, LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadFieldsScan),
 	                DATAZOO_GUARD(ERPL_IDOC_BANNER, ReadFieldsBind),
 			                ReadFieldsInitGlobal, TypedInitLocal);
+			f.projection_pushdown = true; // only the columns a query reads are decoded
 			duckdb_compat::AddNamedParameter(f, "filename", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "include_unknown", LogicalType::BOOLEAN);
 			duckdb_compat::AddNamedParameter(f, "encoding", LogicalType::VARCHAR);

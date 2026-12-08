@@ -11,6 +11,7 @@
 
 #include "idoc_format.hpp"
 #include "idoc_xml.hpp"
+#include "idoc_slice.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -148,6 +149,9 @@ struct IdocGlobalState : public GlobalTableFunctionState {
 	erpl_idoc::Framing framing_override = erpl_idoc::Framing::FIXED;
 	bool allow_xml_control = false;
 	idx_t max_threads = 1;
+	// the columns the query reads (projection pushdown), in output order; ids past a reader's
+	// columns are virtual (e.g. the row id of count(*)) and written as NULL
+	vector<column_t> column_ids;
 	idx_t MaxThreads() const override {
 		return max_threads;
 	}
@@ -169,7 +173,19 @@ struct IdocLocalState : public LocalTableFunctionState {
 	erpl_idoc::IdocRecord pending;
 	bool has_pending = false;
 	idx_t field_cursor = 0;
+	RecordSlicer slicer; // the pending record, classified once
 };
+
+// The projected columns of a scan: from the init input, or all `n` when none were pushed down.
+inline vector<column_t> IdocProjection(const TableFunctionInitInput &input, idx_t n) {
+	vector<column_t> ids(input.column_ids.begin(), input.column_ids.end());
+	if (ids.empty()) {
+		for (idx_t i = 0; i < n; i++) {
+			ids.push_back(i);
+		}
+	}
+	return ids;
+}
 
 inline unique_ptr<GlobalTableFunctionState> MakeIdocGlobal(ClientContext &context, vector<std::string> files,
                                                            bool lenient, bool has_override,
