@@ -281,3 +281,60 @@ SELECT rule, field_name FROM sap_idoc_validate('r_numc_part', 'test/fixtures/fli
   'test/fixtures/flight_ext_dict.csv');
 ----
 numc_invalid	CONNECTID
+
+# --- #67: messages in the user's terms ---------------------------------------------------------------
+statement ok
+CREATE MACRO check_rules_msg(t) AS TABLE
+  SELECT rule, message FROM sap_idoc_validate(t, 'test/fixtures/flight_ext.structure.csv', 'test/fixtures/flight_ext_dict.csv');
+
+statement ok
+CREATE TABLE r_many AS SELECT * FROM good UNION ALL
+  SELECT 1, 4, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 4, 1, 2, '');
+
+# a top-level segment has no parent: too_many counts it in the IDoc
+statement ok
+CREATE TABLE r_root2 AS SELECT * FROM good UNION ALL
+  SELECT 1, 4, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 4, 0, 1, '');
+
+query T
+SELECT message FROM check_rules_msg('r_root2') WHERE rule = 'too_many';
+----
+2 x E1SBO_CRE in one IDoc, at most 1
+
+query T
+SELECT message FROM check_rules_msg('r_many') WHERE rule = 'too_many';
+----
+2 x E1BPSBONEW under one E1SBO_CRE, at most 1
+
+# a blank DOCNUM in the control record is named as such
+statement ok
+CREATE TABLE r_docblank AS SELECT document_key, record_index, record_type,
+  CASE WHEN record_type = 'D' THEN sap_idoc_encode_data_record(sap_idoc_data_fields(raw_record).segnam, '001', 5,
+         CAST(sap_idoc_data_fields(raw_record).segnum AS BIGINT), CAST(sap_idoc_data_fields(raw_record).psgnum AS BIGINT),
+         CAST(sap_idoc_data_fields(raw_record).hlevel AS BIGINT), sap_idoc_data_fields(raw_record).sdata)
+       ELSE raw_record END AS raw_record
+FROM good;
+
+query T
+SELECT DISTINCT message FROM check_rules_msg('r_docblank') WHERE rule = 'docnum_mismatch';
+----
+DOCNUM 0000000000000005, the control record's is blank
+
+# a decimal comma is named as the problem, not the decimals
+statement ok
+CREATE TABLE r_comma AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3, rpad('T', 25, ' ') || rpad('1.234,50', 17, ' '));
+
+query T
+SELECT message FROM check_rules_msg('r_comma') WHERE rule = 'dec_invalid';
+----
+'1.234,50' is not a number: SAP writes a decimal point and no thousands separators
+
+statement ok
+CREATE TABLE r_decs AS SELECT * FROM good WHERE record_index <> 3 UNION ALL
+  SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3, rpad('T', 25, ' ') || rpad('12.505', 17, ' '));
+
+query T
+SELECT message FROM check_rules_msg('r_decs') WHERE rule = 'dec_invalid';
+----
+'12.505' has more than 2 decimals
