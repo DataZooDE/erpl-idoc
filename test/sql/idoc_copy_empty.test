@@ -1,0 +1,46 @@
+# name: test/sql/idoc_copy_empty.test
+# description: #69 -- a COPY of zero records and WRITE_EMPTY_FILE false leaves no file, so an
+#              idempotent rerun drops nothing into the port folder; with records it writes as usual
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') WHERE false)
+  TO '__TEST_DIR__/empty_skip.idoc' (FORMAT sap_idoc, WRITE_EMPTY_FILE false);
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/empty_skip.idoc*');
+----
+0
+
+# the default keeps DuckDB's behaviour: an empty file
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') WHERE false)
+  TO '__TEST_DIR__/empty_default.idoc' (FORMAT sap_idoc);
+
+query I
+SELECT size FROM read_blob('__TEST_DIR__/empty_default.idoc');
+----
+0
+
+# with records, WRITE_EMPTY_FILE false changes nothing
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc'))
+  TO '__TEST_DIR__/full.idoc' (FORMAT sap_idoc, WRITE_EMPTY_FILE false);
+
+query I
+SELECT (SELECT content FROM read_blob('__TEST_DIR__/full.idoc'))
+     = (SELECT content FROM read_blob('test/fixtures/flight.idoc'));
+----
+true
+
+# the grouped COPY writes no file for no records either way, and leaves no spool behind
+statement ok
+COPY (SELECT 'x.idoc' AS file, raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') WHERE false)
+  TO '__TEST_DIR__/groups_empty' (FORMAT sap_idoc, file_column 'file');
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/groups_empty/*');
+----
+0

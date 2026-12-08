@@ -1,0 +1,90 @@
+# name: test/sql/idoc_encode_flags.test
+# description: #69 -- booleans for SAP's CHAR(1) flags (true is 'X', false is blank), and
+#              sap_idoc_encode_segment_error: the reason a row would not encode, NULL when it would
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# a BOOLEAN in a CHAR(1) flag field: true is X, false is blank -- as SAP writes its flags
+query II
+SELECT substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: false, test_run: true}, 'test/fixtures/flight_dict.csv'), 1, 2),
+       substr(sap_idoc_encode_segment('E1SBO_CRE', {reserve_only: true, test_run: false}, 'test/fixtures/flight_dict.csv'), 1, 2);
+----
+ X	X
+
+# the same bytes as the text a flag takes
+query I
+SELECT sap_idoc_encode_segment('E1SBO_CRE', {test_run: true}, 'test/fixtures/flight_dict.csv')
+     = sap_idoc_encode_segment('E1SBO_CRE', {test_run: 'X'}, 'test/fixtures/flight_dict.csv');
+----
+true
+
+# NULL stays blank
+query I
+SELECT sap_idoc_encode_segment('E1SBO_CRE', {test_run: NULL::BOOLEAN}, 'test/fixtures/flight_dict.csv')
+     = sap_idoc_encode_segment('E1SBO_CRE', {test_run: ''}, 'test/fixtures/flight_dict.csv');
+----
+true
+
+# a BOOLEAN anywhere else is an error that says what a BOOLEAN is for
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {passname: true}, 'test/fixtures/flight_dict.csv');
+----
+<REGEX>:.*E1BPSBONEW-PASSNAME.*CHAR\(1\) flag.*
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {connectid: true}, 'test/fixtures/flight_dict.csv');
+----
+<REGEX>:.*E1BPSBONEW-CONNECTID.*CHAR\(1\) flag.*
+
+# sap_idoc_encode_segment_error: NULL for a row that encodes, the reason for one that does not --
+# the same text the encode would throw, one row at a time, so a batch is not stopped by one value
+statement ok
+CREATE TABLE bookings AS SELECT * FROM (VALUES
+  (1, 'LH', DATE '2030-12-15', 'Ann'),
+  (2, 'LHX1', DATE '2030-12-15', 'Bob'),
+  (3, 'LH', NULL, 'A passenger name that is far too long for the field'),
+  (4, NULL, NULL, NULL)) t(k, airline, fldate, passname);
+
+query IT
+SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, flightdate: fldate, passname: passname},
+                                        'test/fixtures/flight_dict.csv')
+FROM bookings ORDER BY k;
+----
+1	NULL
+2	sap_idoc_encode_segment: E1BPSBONEW-AIRLINEID: 'LHX1' is 4 characters, the field holds 3
+3	sap_idoc_encode_segment: E1BPSBONEW-PASSNAME: 'A passenger name that is far too long for the field' is 51 characters, the field holds 25
+4	NULL
+
+# exactly the rows the encode accepts
+query I
+SELECT count(*) FROM bookings
+WHERE sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, flightdate: fldate, passname: passname},
+                                    'test/fixtures/flight_dict.csv') IS NULL;
+----
+2
+
+query I
+SELECT count(*) FROM (
+  SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: airline, flightdate: fldate, passname: passname},
+                                 'test/fixtures/flight_dict.csv')
+  FROM bookings WHERE k IN (1, 4));
+----
+2
+
+# errors of the arguments themselves stay errors: they concern every row
+statement error
+SELECT sap_idoc_encode_segment_error('E1BPSBONEW', {nope: 1}, 'test/fixtures/flight_dict.csv');
+----
+has no field NOPE
+
+statement error
+SELECT sap_idoc_encode_segment_error('NOSUCHSEG', {a: 1}, 'test/fixtures/flight_dict.csv');
+----
+not in the dictionary
+
+# a flag error is a row error too
+query T
+SELECT sap_idoc_encode_segment_error('E1BPSBONEW', {passname: true}, 'test/fixtures/flight_dict.csv') LIKE '%CHAR(1) flag%';
+----
+true
