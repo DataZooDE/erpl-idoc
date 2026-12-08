@@ -113,7 +113,7 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 	// `decimals` is optional in a dictionary (older or hand-written ones lack it).
 	auto probe = con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0");
 	if (probe->HasError()) {
-		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + probe->GetError());
+		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + DictErrorLine(probe->GetError()));
 	}
 	std::string decimals_expr = "NULL";
 	for (auto &col : duckdb_compat::ResultNames(*probe)) {
@@ -125,7 +125,7 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 	                        DictSource(dict) + " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) +
 	                        "') ORDER BY field_pos");
 	if (result->HasError()) {
-		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + result->GetError());
+		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + DictErrorLine(result->GetError()));
 	}
 	std::map<std::string, EncodeRule> by_name;
 	for (auto &row : duckdb_compat::FetchRows(*result)) {
