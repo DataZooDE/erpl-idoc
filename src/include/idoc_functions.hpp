@@ -46,6 +46,7 @@ void RegisterIdocMacros(ExtensionLoader &loader);
 
 // sap_idoc_validate: IDoc records checked against structure and dictionary, one IDoc at a time.
 void RegisterIdocValidateFunctions(ExtensionLoader &loader);
+void RegisterIdocSapRecordsFunction(ExtensionLoader &loader);
 
 // Dictionary helper functions (pure, no RFC):
 //   sap_idoc_dict_offsets(dict)     -> dict rows with offset computed from cumulative length
