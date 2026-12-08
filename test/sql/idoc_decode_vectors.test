@@ -1,0 +1,95 @@
+# name: test/sql/idoc_decode_vectors.test
+# description: the record decoders write vectors directly (perf plan phase 2); every input shape
+#              gives what the file readers give: constant and flat inputs, NULLs, both record types
+#              mixed, more rows than one chunk, multi-byte UTF-8 records, a per-row encoding
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE recs AS
+SELECT r.document_key * 1000 + c.i AS document_key, r.record_index, r.record_type, r.raw_record
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc') r, range(3000) c(i);
+
+# 9,000 rows: data_fields and control_fields equal the readers' columns on every row
+query I
+SELECT count(*) FROM recs r JOIN (SELECT * FROM sap_idoc_read('test/fixtures/flight.idoc')) d
+  ON sap_idoc_data_fields(r.raw_record).segnam = d.segnam
+WHERE r.record_type = 'D'
+  AND (sap_idoc_data_fields(r.raw_record).docnum, sap_idoc_data_fields(r.raw_record).segnum,
+       sap_idoc_data_fields(r.raw_record).psgnum, sap_idoc_data_fields(r.raw_record).hlevel,
+       sap_idoc_data_fields(r.raw_record).mandt, sap_idoc_data_fields(r.raw_record).sdata)
+    IS DISTINCT FROM (d.docnum, d.segnum, d.psgnum, d.hlevel, d.mandt, d.sdata);
+----
+0
+
+query I
+SELECT count(*) FROM recs r, sap_idoc_read_control('test/fixtures/flight.idoc') c
+WHERE r.record_type = 'C' AND (sap_idoc_control_fields(r.raw_record).idoctyp, sap_idoc_control_fields(r.raw_record).arckey,
+                               sap_idoc_control_fields(r.raw_record).sndprn)
+                              IS DISTINCT FROM (c.idoctyp, c.arckey, c.sndprn);
+----
+0
+
+# the other record type and NULL give NULL
+query III
+SELECT count(sap_idoc_data_fields(raw_record)), count(sap_idoc_control_fields(raw_record)),
+       count(sap_idoc_data_fields(CASE WHEN document_key % 2 = 0 THEN raw_record END))
+FROM recs;
+----
+6000	3000	3000
+
+# a constant argument
+query T
+SELECT DISTINCT sap_idoc_data_fields(sap_idoc_encode_data_record('E1SBO_CRE', '001', 7, 1, 0, 1, 'XY')).docnum
+FROM range(5000);
+----
+0000000000000007
+
+# sap_idoc_decode over 3,000 rows equals sap_idoc_read_segment, untyped and typed
+query I
+SELECT count(*) FROM recs r, sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv') s
+WHERE sap_idoc_data_fields(r.raw_record).segnam = 'E1BPSBONEW'
+  AND (sap_idoc_decode('E1BPSBONEW', sap_idoc_data_fields(r.raw_record).sdata, 'test/fixtures/flight_dict.csv').passname,
+       sap_idoc_decode('E1BPSBONEW', sap_idoc_data_fields(r.raw_record).sdata, 'test/fixtures/flight_dict.csv').flightdate)
+      IS DISTINCT FROM (s.passname, s.flightdate);
+----
+0
+
+query I
+SELECT count(*) FROM recs r,
+     sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv', typed := true) s
+WHERE sap_idoc_data_fields(r.raw_record).segnam = 'E1BPSBONEW'
+  AND (sap_idoc_decode('E1BPSBONEW', sap_idoc_data_fields(r.raw_record).sdata, 'test/fixtures/flight_dict.csv', true).flightdate,
+       sap_idoc_decode('E1BPSBONEW', sap_idoc_data_fields(r.raw_record).sdata, 'test/fixtures/flight_dict.csv', true).connectid)
+      IS DISTINCT FROM (s.flightdate, s.connectid);
+----
+0
+
+# multi-byte UTF-8 records (a Unicode SAP's file port) take the general path, with the same result
+query I
+SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/w43_utf8.idoc') r, sap_idoc_read('test/fixtures/w43_utf8.idoc') d
+WHERE r.record_type = 'D' AND sap_idoc_data_fields(r.raw_record).segnam = d.segnam
+  AND sap_idoc_data_fields(r.raw_record).sdata IS DISTINCT FROM d.sdata;
+----
+0
+
+query T
+SELECT sap_idoc_decode('E1BPSBONEW', sap_idoc_data_fields(raw_record).sdata, 'test/fixtures/flight_dict.csv').passname
+FROM sap_idoc_read_raw('test/fixtures/w43_utf8.idoc') WHERE sap_idoc_data_fields(raw_record).segnam = 'E1BPSBONEW';
+----
+W43 Müller Äöüß
+
+# the encoding may differ per row: a latin-1 record decoded as latin-1
+query T
+SELECT sap_idoc_data_fields(raw_record, 'latin-1').segnam FROM sap_idoc_read_raw('test/fixtures/w43_1100.idoc', encoding := 'latin-1')
+WHERE record_type = 'D' ORDER BY record_index LIMIT 1;
+----
+E1SBO_CRE
+
+# the long form over 9,000 records equals the reader's
+query I
+SELECT (SELECT count(*) FROM sap_idoc_decode_fields('recs', 'test/fixtures/flight_dict.csv'))
+     = 3000 * (SELECT count(*) FROM sap_idoc_read_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv'));
+----
+true
