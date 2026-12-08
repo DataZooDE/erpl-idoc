@@ -153,8 +153,19 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_number",
      {"rel", "structure", nullptr},
      {{nullptr, nullptr}},
+     // #65: the keys are checked here, in the row number every later step needs, so a bad key is
+     // reported as such -- never numbered by physical row order or mistaken for an orphan.
      "WITH s0 AS (SELECT * EXCLUDE (segnum, psgnum, hlevel), "
-     "                   row_number() OVER (PARTITION BY document_key ORDER BY ord) AS __segnum "
+     "                   CASE WHEN document_key IS NULL "
+     "                        THEN error('sap_idoc_number: segment ' || segnam || ' has no document_key (NULL)') "
+     "                        WHEN ord IS NULL "
+     "                        THEN error('sap_idoc_number: document ' || document_key || ': segment ' || segnam "
+     "                                   || ' has no ord (NULL)') "
+     "                        WHEN count(*) OVER (PARTITION BY document_key, ord) > 1 "
+     "                        THEN error('sap_idoc_number: document ' || document_key || ': ord ' || ord "
+     "                                   || ' is given to ' || count(*) OVER (PARTITION BY document_key, ord) "
+     "                                   || ' segments; ord must be unique within a document') "
+     "                        ELSE row_number() OVER (PARTITION BY document_key ORDER BY ord) END AS __segnum "
      "            FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
      "                  SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)), "
      "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
