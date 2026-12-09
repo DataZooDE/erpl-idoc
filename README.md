@@ -168,8 +168,9 @@ Parameters of the flat-file readers:
   doesn't describe.
 
 Each flat-file reader takes a path, a glob, or a `LIST` of paths, and reads in parallel in
-constant memory: a glob or list one thread per file, and a large file (from twice
-`erpl_idoc_split_size`, `'32MiB'`, on) several threads at once, in ranges cut where an IDoc starts.
+constant memory: a glob or list one thread per file, and, when a scan has fewer files than
+threads, a large file (from twice `erpl_idoc_split_size`, `'32MiB'`, on) several threads at once,
+in ranges cut where an IDoc starts.
 The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
 keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
 **within each file**, so across files join on `(filename, document_key)`. The readers return SAP's
