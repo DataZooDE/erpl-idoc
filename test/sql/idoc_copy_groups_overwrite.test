@@ -1,0 +1,97 @@
+# name: test/sql/idoc_copy_groups_overwrite.test
+# description: the grouped COPY (file_column) treats its target directory as DuckDB's COPY does for
+#              Parquet or JSON with PARTITION_BY: a directory with files in it is refused unless
+#              OVERWRITE (empty it), OVERWRITE_OR_IGNORE (keep it, replace same names) or APPEND
+#              (keep it, never replace) says otherwise. order_by names the order.
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE recs AS
+SELECT d AS document_key, r.record_index, r.raw_record
+FROM range(1, 3) t(d), sap_idoc_read_raw('test/fixtures/flight.idoc') r;
+
+# a new directory, and an existing empty one, are fine
+statement ok
+COPY (SELECT 'a.idoc' AS file, document_key, record_index, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', order_by (document_key, record_index));
+
+# files in it: refused, and nothing is written
+statement error
+COPY (SELECT 'b.idoc' AS file, raw_record FROM recs) TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file');
+----
+is not empty
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/port/*');
+----
+1
+
+# OVERWRITE_OR_IGNORE: the other files stay, a file of the same name is replaced
+statement ok
+COPY (SELECT 'b.idoc' AS file, raw_record FROM recs WHERE document_key = 2)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT 'a.idoc' AS file, document_key, record_index, raw_record FROM recs)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', order_by (document_key, record_index), OVERWRITE_OR_IGNORE true);
+
+query II
+SELECT regexp_extract(filename, '[^/]+$') AS f, count(*) FROM sap_idoc_read_control('__TEST_DIR__/port/*.idoc', filename := true)
+GROUP BY ALL ORDER BY f;
+----
+a.idoc	2
+b.idoc	1
+
+# APPEND: new files are added, an existing one is never replaced
+statement ok
+COPY (SELECT 'c.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', APPEND);
+
+statement error
+COPY (SELECT CASE WHEN document_key = 1 THEN 'd.idoc' ELSE 'b.idoc' END AS file, raw_record FROM recs)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', APPEND);
+----
+b.idoc
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/port/d.idoc');
+----
+0
+
+# OVERWRITE: the directory holds exactly what this COPY wrote
+statement ok
+COPY (SELECT 'z.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', OVERWRITE);
+
+query I
+SELECT string_agg(regexp_extract(file, '[^/]+$'), ',') FROM glob('__TEST_DIR__/port/*');
+----
+z.idoc
+
+# order_by replaces order_column; a string is one column name, not a list
+statement error
+COPY (SELECT 'x.idoc' AS file, document_key, raw_record FROM recs)
+  TO '__TEST_DIR__/o1' (FORMAT sap_idoc, file_column 'file', order_column 'document_key');
+----
+order_column
+
+statement error
+COPY (SELECT 'x.idoc' AS file, document_key, record_index, raw_record FROM recs)
+  TO '__TEST_DIR__/o2' (FORMAT sap_idoc, file_column 'file', order_by 'document_key, record_index');
+----
+document_key, record_index
+
+# names that differ only in case are one file on Windows and macOS: refused
+statement error
+COPY (SELECT CASE WHEN document_key = 1 THEN 'A.idoc' ELSE 'a.idoc' END AS file, raw_record FROM recs)
+  TO '__TEST_DIR__/case' (FORMAT sap_idoc, file_column 'file');
+----
+differ only in case
+
+# a grouped COPY writes into a local directory
+statement error
+COPY (SELECT 'x.idoc' AS file, raw_record FROM recs) TO 's3://bucket/out' (FORMAT sap_idoc, file_column 'file');
+----
+local directory
