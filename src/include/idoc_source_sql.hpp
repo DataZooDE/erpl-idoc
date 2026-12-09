@@ -2,7 +2,7 @@
 // The SQL that reads a relation argument of the erpl_idoc functions: a file goes to its reader by
 // extension; with records an IDoc file, a glob or a LIST of them goes to sap_idoc_read_raw (with
 // filename, its filename column too); anything else is a table or view name. Shared by
-// erpl_idoc_source_sql and sap_idoc_validate's dispatch.
+// __erpl_idoc_source_sql and sap_idoc_validate's dispatch.
 
 #include "duckdb.hpp"
 

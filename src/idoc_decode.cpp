@@ -2,7 +2,7 @@
 //
 //   sap_idoc_decode(segnam, sdata, dict [, typed [, strict]]) -> STRUCT
 //       one segment's SDATA as named fields -- the columns sap_idoc_read_segment returns
-//   sap_idoc_decode_records(TABLE rel, dict [, encoding := ...])
+//   __erpl_idoc_decode_records(TABLE rel, dict [, encoding := ...])  (internal to sap_idoc_decode_fields)
 //       every field of every data record in rel (the shape of sap_idoc_read_raw:
 //       document_key, record_type, raw_record) as the long rows sap_idoc_read_fields
 //       returns; sap_idoc_decode_fields(rel, dict) is the macro that takes a table name.
@@ -271,7 +271,7 @@ void DecodeFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
-// --- sap_idoc_decode_records (in-out) ---------------------------------------------------
+// --- __erpl_idoc_decode_records (in-out) ---------------------------------------------------
 
 struct DecodeRecordsBindData : public TableFunctionData {
 	std::map<std::string, vector<TypedFieldRule>> fields_by_seg;
@@ -643,16 +643,17 @@ void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
 	                              "sap_idoc_read('flight.idoc') WHERE segnam = 'E1BPSBONEW'"},
 	                             {"segnam", "sdata", "dict", "typed", "strict"});
 
-	TableFunction records("sap_idoc_decode_records", {LogicalType::TABLE, LogicalType::VARCHAR}, nullptr,
+	TableFunction records("__erpl_idoc_decode_records", {LogicalType::TABLE, LogicalType::VARCHAR}, nullptr,
 	                      DecodeRecordsBind, nullptr, DecodeRecordsInitLocal);
 	records.in_out_function = DecodeRecordsInOut;
 	duckdb_compat::AddNamedParameter(records, "encoding", LogicalType::VARCHAR);
 	RegisterDocTableFunction(
 	    loader, std::move(records),
-	    "Decode every field of every data record of a relation with the shape of sap_idoc_read_raw "
+	    "Internal to sap_idoc_decode_fields; may change without notice. Decodes every field of every data "
+	    "record of a relation with the shape of sap_idoc_read_raw "
 	    "(document_key, record_type, raw_record) into the long rows sap_idoc_read_fields returns. Takes the "
 	    "relation as a subquery; sap_idoc_decode_fields(rel, dict) takes a table name.",
-	    {"SELECT * FROM sap_idoc_decode_records((SELECT * FROM sap_idoc_read_raw('flight.idoc')), 'dict.csv')"},
+	    {"SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM sap_idoc_read_raw('flight.idoc')), 'dict.csv')"},
 	    {"rel", "dict"});
 }
 

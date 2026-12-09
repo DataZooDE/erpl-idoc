@@ -130,7 +130,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{nullptr, nullptr}},
      "WITH RECURSIVE s AS (SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
      "                            CAST(occmin AS BIGINT) AS occmin, CAST(occmax AS BIGINT) AS occmax "
-     "                     FROM query(erpl_idoc_source_sql(src, false))), "
+     "                     FROM query(__erpl_idoc_source_sql(src, false))), "
      "     names AS (SELECT DISTINCT segnam, hlevel FROM s), "
      "     walk(start, cur, depth) AS ( "
      "       SELECT segnam, parseg, 1 FROM s WHERE parseg <> '' "
@@ -173,9 +173,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "                                  || ' is given to ' || count(*) OVER (PARTITION BY document_key, ord) "
      "                                  || ' segments; ord must be unique within a document') "
      "                       ELSE row_number() OVER (PARTITION BY document_key ORDER BY ord) END AS __segnum "
-     "           FROM query(erpl_idoc_source_sql(rel, false))), "
+     "           FROM query(__erpl_idoc_source_sql(rel, false))), "
      "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
-     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(erpl_idoc_source_sql(structure, false))), "
+     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(__erpl_idoc_source_sql(structure, false))), "
      "     j AS (SELECT k.*, st.__parseg, st.__hlevel FROM k LEFT JOIN st ON st.__seg = k.__segnam), "
      // the nearest earlier segment of the parent's type: one ASOF LEFT JOIN over all segments,
      // O(n log n) -- pairing every child with every earlier parent was quadratic in a large document,
@@ -194,7 +194,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "         ON p.__pdk = j.__dk AND p.__pseg = j.__parseg AND p.__psg < j.__segnum) "
 "SELECT s0.*, nums.__n_segnum AS segnum, nums.__n_psgnum AS psgnum, nums.__n_hlevel AS hlevel "
      "FROM (SELECT * EXCLUDE (segnum, psgnum, hlevel) "
-     "      FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
+     "      FROM (SELECT * FROM query(__erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
      "            SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)) s0 "
      "JOIN nums ON nums.__dk = s0.document_key AND nums.__ord = s0.ord"},
     // #39: decode a table of records (sap_idoc_read_raw shape) by name.
@@ -202,7 +202,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_decode_fields",
      {"rel", "dict", nullptr},
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     "SELECT * FROM sap_idoc_decode_records((SELECT * FROM query(erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
+     "SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM query(__erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
     // #40: check IDoc records (a file, or a table with the shape of sap_idoc_read_raw)
     // against the segment structure and the dictionary. One row per problem; empty = sound.
     // A mandatory child is checked under every instance of its parent (or once per document
@@ -284,7 +284,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "  SELECT *, "
      "         CASE WHEN record_type IN ('C', 'control') THEN sap_idoc_control_fields(raw_record, encoding) END AS __c, "
      "         CASE WHEN record_type IN ('D', 'data') THEN sap_idoc_data_fields(raw_record, encoding) END AS __d "
-     "  FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, true)) UNION ALL BY NAME SELECT NULL::VARCHAR AS tid WHERE false)), "
+     "  FROM (SELECT * FROM query(__erpl_idoc_source_sql(rel, true)) UNION ALL BY NAME SELECT NULL::VARCHAR AS tid WHERE false)), "
      "cdoc AS (SELECT document_key AS __k, any_value(__c.docnum) AS __docnum FROM recs "
      "         WHERE __c IS NOT NULL GROUP BY document_key), "
      "docs AS ( "
@@ -328,7 +328,7 @@ FunctionDescription MacroDoc(string description, vector<string> examples) {
 
 } // namespace
 
-// erpl_idoc_source_sql(src [, records [, filename]]): the SQL that reads a relation argument of
+// __erpl_idoc_source_sql(src [, records [, filename]]): the SQL that reads a relation argument of
 // the erpl_idoc macros. A file goes to its reader by extension; with records an IDoc file, a glob
 // or a LIST of them goes to sap_idoc_read_raw (with filename, its filename column too, #58);
 // anything else is a table or view name. C++ rather than a macro: a macro binds every CASE branch,
@@ -357,17 +357,17 @@ void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 void RegisterIdocMacros(ExtensionLoader &loader) {
 	RegisterDocScalarFunctionSet(
-	    loader, "erpl_idoc_source_sql",
-	    {ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY}, LogicalType::VARCHAR, SourceSqlFun),
-	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN}, LogicalType::VARCHAR,
+	    loader, "__erpl_idoc_source_sql",
+	    {ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY}, LogicalType::VARCHAR, SourceSqlFun),
+	     ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN}, LogicalType::VARCHAR,
 	                    SourceSqlFun),
-	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN, LogicalType::BOOLEAN},
+	     ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN, LogicalType::BOOLEAN},
 	                    LogicalType::VARCHAR, SourceSqlFun)},
-	    "The SQL that reads a relation argument of the erpl_idoc macros: a file goes to its reader by "
+	    "Internal to the erpl_idoc macros; may change without notice. The SQL that reads a relation "
+	    "argument: a file goes to its reader by "
 	    "extension (with records an IDoc file, a glob or a LIST of them goes to sap_idoc_read_raw, with "
-	    "filename its filename column too), anything else is taken as a table or view name. Used "
-	    "internally; exposed so the resolution can be inspected.",
-	    {"SELECT erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"}, {"src", "records", "filename"});
+	    "filename its filename column too), anything else is taken as a table or view name.",
+	    {"SELECT __erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"}, {"src", "records", "filename"});
 
 	// Descriptions restate the header comment above, which is where the two-macro
 	// split is explained.

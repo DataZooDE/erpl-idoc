@@ -157,7 +157,6 @@ the same way as a file:
 |---|---|
 | `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table or file shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
 | `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike |
-| `sap_idoc_decode_records((subquery), dict [, encoding])` | what `sap_idoc_decode_fields` returns, for records given as a subquery instead of a table name |
 | `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
 
 Parameters of the flat-file readers:
