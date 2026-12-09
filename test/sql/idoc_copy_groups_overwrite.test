@@ -38,7 +38,7 @@ COPY (SELECT 'a.idoc' AS file, document_key, record_index, raw_record FROM recs)
   TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', order_by (document_key, record_index), OVERWRITE_OR_IGNORE true);
 
 query II
-SELECT regexp_extract(filename, '[^/]+$') AS f, count(*) FROM sap_idoc_read_control('__TEST_DIR__/port/*.idoc', filename := true)
+SELECT regexp_extract(filename, '[^/\\]+$') AS f, count(*) FROM sap_idoc_read_control('__TEST_DIR__/port/*.idoc', filename := true)
 GROUP BY ALL ORDER BY f;
 ----
 a.idoc	2
@@ -66,7 +66,7 @@ COPY (SELECT 'z.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
   TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', OVERWRITE);
 
 query I
-SELECT string_agg(regexp_extract(file, '[^/]+$'), ',') FROM glob('__TEST_DIR__/port/*');
+SELECT string_agg(regexp_extract(file, '[^/\\]+$'), ',') FROM glob('__TEST_DIR__/port/*');
 ----
 z.idoc
 

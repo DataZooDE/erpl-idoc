@@ -14,6 +14,7 @@
 #include "duckdb_compat.hpp"
 #include "idoc_multifile.hpp"
 
+#include <type_traits>
 #include <unordered_map>
 
 namespace duckdb {
@@ -254,10 +255,18 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 		} else if (StringUtil::CIEquals(key, "order_by")) {
 			// one or more columns, as PARTITION_BY takes them: order_by ord, order_by (document_key, record_index)
 			for (auto &v : opt.second) {
-				if (v.IsNull() || v.ToString().empty()) {
-					throw BinderException("COPY (FORMAT sap_idoc): order_by must name columns");
+				vector<Value> names;
+				if (v.type().id() == LogicalTypeId::LIST) {
+					names = ListValue::GetChildren(v);
+				} else {
+					names.push_back(v);
 				}
-				order_columns.push_back(v.ToString());
+				for (auto &n : names) {
+					if (n.IsNull() || n.ToString().empty()) {
+						throw BinderException("COPY (FORMAT sap_idoc): order_by must name columns");
+					}
+					order_columns.push_back(n.ToString());
+				}
 			}
 			if (order_columns.empty()) {
 				throw BinderException("COPY (FORMAT sap_idoc): order_by must name columns");
@@ -944,8 +953,25 @@ static void IdocWriteFinalize(ClientContext &context, FunctionData &bind_data, G
 	}
 }
 
+// The options COPY (FORMAT sap_idoc) takes. order_by is a column list: DuckDB 2.0 then keeps a bare
+// column name as text (order_by ord); DuckDB 1.5 refuses a list for a typed option, so there it is ANY.
+// The options map is keyed by Identifier on 2.0 and by string on 1.5 -- the shape tells them apart.
+static void IdocCopyOptions(ClientContext &, CopyOptionsInput &input) {
+	using Key = typename std::decay<decltype(input.options)>::type::key_type;
+	const bool identifiers = !std::is_same<Key, std::string>::value;
+	auto set = [&](const char *name, const LogicalType &type) {
+		input.options[Key(name)] = CopyOption(type, CopyOptionMode::WRITE_ONLY);
+	};
+	set("framing", LogicalType::VARCHAR);
+	set("dict", LogicalType::VARCHAR);
+	set("validate", LogicalType::BOOLEAN);
+	set("file_column", LogicalType::VARCHAR);
+	set("order_by", identifiers ? LogicalType::LIST(LogicalType::VARCHAR) : LogicalType::ANY);
+}
+
 void RegisterIdocCopyFunction(ExtensionLoader &loader) {
 	CopyFunction info("sap_idoc");
+	info.copy_options = IdocCopyOptions;
 	info.copy_to_bind = IdocWriteBind;
 	info.copy_to_initialize_global = IdocWriteInitGlobal;
 	info.copy_to_initialize_local = IdocWriteInitLocal;
