@@ -122,7 +122,7 @@ struct IdocWriteGlobalState : public GlobalFunctionData {
 	// written in Finalize from an index of the bucket (no records in memory), no sort of the input
 	static constexpr idx_t BUCKETS = 256;
 	string spool_dir;                     // this COPY's own spool directory, created by it
-	idx_t sort_bytes = idx_t(256) << 20;  // erpl_idoc_copy_sort_bytes
+	idx_t sort_bytes = idx_t(256) << 20;  // erpl_idoc_copy_sort_memory
 	// file names folded to lower case -> as given: "A.idoc" and "a.idoc" are one file on Windows
 	// and macOS
 	std::unordered_map<std::string, std::string> names_folded;
@@ -360,11 +360,7 @@ static unique_ptr<GlobalFunctionData> IdocWriteInitGlobal(ClientContext &context
 		} while (fs.DirectoryExists(spool));
 		fs.CreateDirectory(spool);
 		result->spool_dir = spool;
-		Value sort_bytes;
-		idoc_detail::Setting(context, "erpl_idoc_copy_sort_bytes", sort_bytes, 0);
-		if (!sort_bytes.IsNull()) {
-			result->sort_bytes = static_cast<idx_t>(MaxValue<int64_t>(sort_bytes.GetValue<int64_t>(), 1));
-		}
+		result->sort_bytes = MaxValue<idx_t>(IdocSizeSetting(context, "erpl_idoc_copy_sort_memory"), 1);
 		result->spool_buf.resize(IdocWriteGlobalState::BUCKETS);
 		result->spool_file.resize(IdocWriteGlobalState::BUCKETS);
 		return std::move(result);
@@ -789,7 +785,7 @@ static bool EntryLess(const SpoolEntry &x, const SpoolEntry &y) {
 // Grouped mode, at the end, one bucket at a time: a bucket of up to sort_bytes is sorted in
 // memory and written; a larger one (a skewed group: one file for everything) is cut into sorted runs
 // of that size on disk, which are merged while the files are written. Memory stays near
-// sort_bytes (erpl_idoc_copy_sort_bytes, 256 MB) whatever the input. Every file goes to a temporary name and is renamed into place
+// sort_bytes (erpl_idoc_copy_sort_memory, 256 MB) whatever the input. Every file goes to a temporary name and is renamed into place
 // only when all are written, so a COPY that fails publishes nothing; a published file replaces one
 // of the same name.
 
@@ -827,6 +823,8 @@ static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &
 			continue;
 		}
 		// runs: read about GROUP_SORT_BYTES of whole entries, sort, write
+		// at most 256 runs, so the merge never holds more files open, however small the setting
+		const idx_t run_bytes = MaxValue<idx_t>(state.sort_bytes, size / 256 + 1);
 		vector<std::string> runs;
 		{
 			auto h = state.fs.OpenFile(bucket, FileFlags::FILE_FLAGS_READ);
@@ -835,7 +833,7 @@ static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &
 			std::string chunk, run;
 			while (in.pos < in.size) {
 				chunk.clear();
-				while (chunk.size() < state.sort_bytes && ReadEntry(in, nkeys, e)) {
+				while (chunk.size() < run_bytes && ReadEntry(in, nkeys, e)) {
 					AppendEntry(chunk, e.name.data(), static_cast<uint32_t>(e.name.size()), e.keys.data(), nkeys,
 					            e.arrival, e.rec.data(), static_cast<uint32_t>(e.rec.size()));
 				}

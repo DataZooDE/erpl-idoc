@@ -169,7 +169,7 @@ Parameters of the flat-file readers:
 
 Each flat-file reader takes a path, a glob, or a `LIST` of paths, and reads in parallel in
 constant memory: a glob or list one thread per file, and a large file (from twice
-`erpl_idoc_split_bytes`, 32 MB, on) several threads at once, in ranges cut where an IDoc starts.
+`erpl_idoc_split_size`, `'32MiB'`, on) several threads at once, in ranges cut where an IDoc starts.
 The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
 keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
 **within each file**, so across files join on `(filename, document_key)`:
@@ -249,7 +249,7 @@ is `OVERWRITE_OR_IGNORE` or `APPEND`. File names must be plain names, and two th
 case are refused (one file on Windows and macOS). The target must be a local directory.
 
 The input needs no sort: the records are spooled by file and the files are written at the end,
-sorted in `erpl_idoc_copy_sort_bytes` (256 MB) of memory at a time; a larger group is sorted in
+sorted in `erpl_idoc_copy_sort_memory` (`'256MiB'`) of memory at a time; a larger group is sorted in
 runs on disk. Without `order_by` a file's records keep the order they arrive in, which is file
 order when they come from a reader. Each file is written under a hidden temporary name
 (`.<name>.erpl_idoc.tmp`) and renamed into place only when all are written, so a COPY that fails
@@ -430,7 +430,7 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
 - `COPY` writes rows in the order given. Records read by the readers come in file order; records
   you build yourself need an `ORDER BY`.
 - A large file is read by up to `erpl_idoc_split_threads` threads (8; `0` = all of DuckDB's),
-  in ranges of `erpl_idoc_split_bytes` (32 MB; `0` = one thread per file). Every thread of an
+  in ranges of `erpl_idoc_split_size` (`'32MiB'`; `'0'` = one thread per file). Every thread of an
   order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.

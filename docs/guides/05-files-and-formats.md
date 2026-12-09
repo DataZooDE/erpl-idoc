@@ -56,7 +56,7 @@ a dictionary.
 ## Many files, archives, remote stores
 
 Every flat-file reader takes a path, a glob, or a list of globs, and reads in parallel in constant
-memory: one thread per file, and several for a large file (see `erpl_idoc_split_bytes` in the
+memory: one thread per file, and several for a large file (see `erpl_idoc_split_size` in the
 [README](../../README.md#reading)). `filename := true` adds the source. `document_key` numbers the IDocs
 within each file, so join on `(filename, document_key)`:
 
