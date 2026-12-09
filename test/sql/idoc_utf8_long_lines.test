@@ -39,7 +39,7 @@ SELECT count(*) FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc', lenient := true
 # the records come back as written
 query I
 SELECT count(*) FROM (
-  SELECT raw_record FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc')
+  SELECT decode(raw_record) FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc')
   EXCEPT ALL SELECT raw_record FROM wide);
 ----
 0
