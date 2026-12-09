@@ -188,10 +188,10 @@ static std::string ControlValueText(idx_t field, const Value &v) {
 	if (v.type().id() == LogicalTypeId::DATE) {
 		int32_t y, m, d;
 		auto date = v.GetValue<date_t>();
-		if (Date::IsFinite(date)) {
+		if ((date != date_t::infinity() && date != date_t::ninfinity())) {
 			Date::Convert(date, y, m, d);
 		}
-		if (!Date::IsFinite(date) || y < 1 || y > 9999) {
+		if (!(date != date_t::infinity() && date != date_t::ninfinity()) || y < 1 || y > 9999) {
 			throw InvalidInputException("sap_idoc_encode_control: %s: %s is outside the years 0001-9999 a date "
 			                            "field holds",
 			                            erpl_idoc::EDI_DC40_FIELDS[field].name, v.ToString());
