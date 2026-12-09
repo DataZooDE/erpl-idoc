@@ -4,7 +4,7 @@
 # community-extensions changes those three lines.
 extension:
   name: erpl_idoc
-  version: 2026.12.09
+  version: 2026.12.10
   description: Read & write SAP IDoc files (flat + IDoc-XML) as SQL in DuckDB — a community extension in the erpl family.
   language: C++
   build: cmake
