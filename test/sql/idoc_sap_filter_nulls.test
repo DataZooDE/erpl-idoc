@@ -1,0 +1,28 @@
+# name: test/sql/idoc_sap_filter_nulls.test
+# description: a NULL bound in sap_idoc_sap_filter never widens the filter to every IDoc in SAP
+#              (crew review of v2026.12.09); runs offline, the filter is a scalar macro
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# nothing given, or only NULLs: the guard's error, not an empty WHERE
+statement error
+SELECT sap_idoc_sap_filter(docnum_from := NULL, docnum_to := NULL);
+----
+give mestyp, since or a docnum range
+
+statement error
+SELECT sap_idoc_sap_filter(mestyp := NULL);
+----
+give mestyp, since or a docnum range
+
+# a NULL bound next to a real one is simply not used
+query T
+SELECT sap_idoc_sap_filter(mestyp := 'ORDERS', docnum_from := NULL)['edidc_where'];
+----
+MESTYP EQ 'ORDERS'
+
+query T
+SELECT sap_idoc_sap_filter(docnum_from := '42', docnum_to := NULL)['edid4_where'];
+----
+DOCNUM GE '0000000000000042'
