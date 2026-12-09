@@ -15,7 +15,7 @@ SET threads=4;
 statement ok
 COPY (SELECT 'f' || lpad(i::VARCHAR, 5, '0') || '.idoc' AS file, record_index AS ord, raw_record
       FROM range(3000) t(i), sap_idoc_read_raw('test/fixtures/flight.idoc'))
-  TO '__TEST_DIR__/many' (FORMAT sap_idoc, file_column 'file', order_column 'ord');
+  TO '__TEST_DIR__/many' (FORMAT sap_idoc, file_column 'file', order_by ord);
 
 statement ok
 CREATE TABLE raw AS SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/many/*.idoc', filename := true);
