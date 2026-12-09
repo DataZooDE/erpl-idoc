@@ -4,7 +4,7 @@
   "S1/validate":       {"max_rss_mb": 2048, "max_seconds": 15},
   "S1/onefile":        {"max_rss_mb": 1024, "max_seconds": 40},
   "S1/report":         {"max_rss_mb": 5120, "max_seconds": 30},
-  "S2/inventory":      {"max_rss_mb": 2048, "max_seconds": null},
+  "S2/inventory":      {"max_rss_mb": 2048, "max_seconds": 5},
   "S2/search":         {"max_rss_mb": 2048, "max_seconds": null},
   "S2/validate":       {"max_rss_mb": 2048, "max_seconds": 60},
   "S3/read":           {"max_rss_mb": 2048, "max_seconds": 0.75},
