@@ -234,13 +234,13 @@ writing them. A NULL record is always an error, never skipped, and so is a line 
 record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
 One file per group -- per store and day, per partner -- comes from a single COPY: `file_column`
-names each record's file inside the target directory, `order_by` (optional; one or more integer
+names each record's file inside the target directory, `record_order` (optional; one or more integer
 columns) orders the records within a file. `record_index` restarts in every IDoc, so a file that
 holds several IDocs is ordered by `(document_key, record_index)`:
 
 ```text
 COPY (SELECT store || '_' || day || '.idoc' AS file, document_key, record_index, raw_record FROM outbound)
-  TO 'out' (FORMAT sap_idoc, file_column 'file', order_by (document_key, record_index))
+  TO 'out' (FORMAT sap_idoc, file_column 'file', record_order (document_key, record_index))
 ```
 
 The target directory is treated as DuckDB treats it for a Parquet or JSON COPY with `PARTITION_BY`:
@@ -252,7 +252,7 @@ case are refused (one file on Windows and macOS). The target must be a local dir
 
 The input needs no sort: the records are spooled by file and the files are written at the end,
 sorted in `erpl_idoc_copy_sort_memory` (`'256MiB'`) of memory at a time; a larger group is sorted in
-runs on disk. Without `order_by` a file's records keep the order they arrive in, which is file
+runs on disk. Without `record_order` a file's records keep the order they arrive in, which is file
 order when they come from a reader. Each file is written under a hidden temporary name
 (`.<name>.erpl_idoc.tmp`) and renamed into place only when all are written, so a COPY that fails
 while writing publishes nothing. The renames themselves are one at a time: a failure there (a disk

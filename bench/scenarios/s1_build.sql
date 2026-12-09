@@ -55,10 +55,10 @@ SELECT * FROM (
   UNION ALL
   SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, sdata)
   FROM numbered);
--- one file per store and day, in one COPY: file_column names each record's file, order_by
+-- one file per store and day, in one COPY: file_column names each record's file, record_order
 -- orders the records within it -- no sort of the whole input, one spool bucket in memory at a time
 COPY (SELECT i.store || '_' || strftime(i.business_day, '%Y%m%d') || '.idoc' AS file, o.record_index AS ord,
              o.raw_record
       FROM outbound o JOIN idocs i USING (document_key))
-  TO '{D}/out' (FORMAT sap_idoc, file_column 'file', order_by ord, OVERWRITE);
+  TO '{D}/out' (FORMAT sap_idoc, file_column 'file', record_order ord, OVERWRITE);
 SELECT 'CHECK', count(*) FROM glob('{D}/out/*.idoc');
