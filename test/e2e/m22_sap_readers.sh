@@ -78,9 +78,14 @@ NAME=$(echo "CREATE TABLE stored AS SELECT * FROM sap_idoc_sap_records(sap_idoc_
              SELECT string_agg(DISTINCT value, '/' ORDER BY value) FROM sap_idoc_decode_fields('stored', 'test/fixtures/flight_ext_dict.csv')
              WHERE field_name = 'PASSNAME';" | sql)
 e2e_assert_eq "records decode to the passengers that were sent" "$RUN-1/$RUN-2/$RUN-3" "$NAME"
-SHAPE=$(echo "SELECT count(*) || ':' || count(DISTINCT document_key) || ':' || string_agg(DISTINCT record_type, '/')
+SHAPE=$(echo "SELECT count(*) || ':' || count(DISTINCT document_key) || ':' || string_agg(DISTINCT record_type, '/' ORDER BY record_type)
               FROM stored;" | sql)
-e2e_assert_eq "records: 2 segments x 3 IDocs, data records" "6:3:D" "$SHAPE"
+e2e_assert_eq "records: a control record and 2 segments x 3 IDocs" "9:3:C/D" "$SHAPE"
+# the control record is EDIDC's: the same IDoc number, type and ARCKEY
+CTL=$(echo "SELECT count(*) FROM (SELECT docnum, sap_idoc_control_fields(raw_record) AS r FROM stored WHERE record_type = 'C') s
+            JOIN sap_idoc_sap_control(sap_idoc_sap_filter(docnum_from := '$DMIN', docnum_to := '$DMAX')) c USING (docnum)
+            WHERE s.r.docnum = c.docnum AND s.r.idoctyp = c.idoctyp AND trim(s.r.arckey) = c.arckey AND s.r.mandt = c.mandt;" | sql)
+e2e_assert_eq "the control records are EDIDC's" "3" "$CTL"
 
 # --- incremental: after this run's high-water mark, none of its IDocs -----------------------
 NEXT=$(echo "SELECT strftime(max(upddat + updtim), '%Y-%m-%d %H:%M:%S') FROM sap_idoc_sap_control($FILTER) WHERE arckey LIKE '$RUN-%';" | sql)
