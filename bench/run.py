@@ -50,6 +50,7 @@ SCENARIOS = {
     "S1": [
         ("build", "s1_build.sql", lambda o: str(o["files"]), None),
         ("validate", "s1_validate.sql", lambda o: "0", None),
+        ("onefile", "s1_onefile.sql", lambda o: str(o["files"]), None),
         ("report", "s1_report.sql",
          lambda o: o["revenue"] + " " + " ".join(f"{k}={v}" for k, v in sorted(o["per_method"].items())), None),
     ],

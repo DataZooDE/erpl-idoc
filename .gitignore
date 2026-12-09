@@ -39,3 +39,4 @@ corpus/
 
 # outputs of the self-checking examples (scripts/run_examples.sh)
 examples/**/out_*
+__pycache__/

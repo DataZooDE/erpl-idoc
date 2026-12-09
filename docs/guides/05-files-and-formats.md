@@ -55,8 +55,9 @@ a dictionary.
 
 ## Many files, archives, remote stores
 
-Every flat-file reader takes a path, a glob, or a list of globs, and reads in parallel, one thread
-per file, in constant memory. `filename := true` adds the source. `document_key` numbers the IDocs
+Every flat-file reader takes a path, a glob, or a list of globs, and reads in parallel in constant
+memory: one thread per file, and several for a large file (see `erpl_idoc_split_bytes` in the
+[README](../../README.md#reading)). `filename := true` adds the source. `document_key` numbers the IDocs
 within each file, so join on `(filename, document_key)`:
 
 ```sql
@@ -66,8 +67,9 @@ JOIN sap_idoc_read('inbox/*.idoc', filename := true) s USING (filename, document
 GROUP BY ALL ORDER BY file;
 ```
 
-Rows across files come in no particular order, as with `read_csv`. Add `ORDER BY` where order
-matters.
+The readers keep the order of the files and of their records, so a `COPY` or `CREATE TABLE AS`
+keeps it too (unless `SET preserve_insertion_order = false`). A query with joins or aggregates
+needs its own `ORDER BY`.
 
 Remote stores work through DuckDB's filesystems. Load `httpfs` (or the Azure or GCS extension)
 and create a secret:

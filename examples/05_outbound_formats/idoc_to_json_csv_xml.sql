@@ -50,9 +50,15 @@ SELECT CASE WHEN (SELECT passenger.name FROM read_json('examples/05_outbound_for
 CREATE OR REPLACE TABLE back AS
 SELECT * FROM sap_idoc_xml_to_records('examples/05_outbound_formats/out_bookings.xml', getvariable('dict'));
 
+-- both ways, per IDoc: nothing lost, nothing added
 SELECT CASE WHEN (SELECT count(*) FROM (
-                    SELECT segnam, field_name, value FROM sap_idoc_read_fields(getvariable('src'), getvariable('dict'))
-                    EXCEPT ALL
-                    SELECT segnam, field_name, value FROM sap_idoc_decode_fields('back', getvariable('dict')))) = 0
+                    (SELECT document_key, segnam, field_name, value FROM sap_idoc_read_fields(getvariable('src'), getvariable('dict'))
+                     EXCEPT ALL
+                     SELECT document_key, segnam, field_name, value FROM sap_idoc_decode_fields('back', getvariable('dict')))
+                    UNION ALL
+                    (SELECT document_key, segnam, field_name, value FROM sap_idoc_decode_fields('back', getvariable('dict'))
+                     EXCEPT ALL
+                     SELECT document_key, segnam, field_name, value FROM sap_idoc_read_fields(getvariable('src'), getvariable('dict'))))) = 0
+                 AND (SELECT count(*) FROM back) > 0
             THEN 'PASS flat -> IDoc-XML -> flat loses nothing'
             ELSE error('FAIL the XML round trip changed a field') END AS check_xml_roundtrip;

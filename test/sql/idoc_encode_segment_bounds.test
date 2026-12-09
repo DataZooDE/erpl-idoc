@@ -1,0 +1,77 @@
+# name: test/sql/idoc_encode_segment_bounds.test
+# description: the encoders refuse, never cut (crew review of the release candidate): a DOUBLE is
+#              not rounded before its decimals are checked; a DATE outside 0001-9999 is no DATS
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# a field with 2 decimals for the tests: E1BPSBONEW has none, so a tiny dictionary of its own
+statement ok
+COPY (SELECT 'X' AS idoctyp, '' AS cimtyp, '1' AS release, 'ZSEG' AS segnam, 'Z2SEG' AS segdef, 1 AS field_pos,
+             'AMOUNT' AS field_name, 0 AS "offset", 15 AS length, 'CURR' AS datatype, '' AS data_element,
+             '' AS description, false AS mandatory, 2 AS decimals
+      UNION ALL SELECT 'X', '', '1', 'ZSEG', 'Z2SEG', 2, 'DAY', 15, 8, 'DATS', '', '', false, NULL)
+  TO '__TEST_DIR__/zseg.csv';
+
+query T
+SELECT rtrim(substr(sap_idoc_encode_segment('ZSEG', {amount: 1.25::DOUBLE}, '__TEST_DIR__/zseg.csv'), 1, 15));
+----
+1.25
+
+# more digits than the field keeps is an error, however small -- it used to round to 1.23 silently
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {amount: 1.2300000001::DOUBLE}, '__TEST_DIR__/zseg.csv');
+----
+has more than 2 decimals
+
+query T
+SELECT sap_idoc_encode_segment_error('ZSEG', {amount: 1.2300000001::DOUBLE}, '__TEST_DIR__/zseg.csv') LIKE '%more than 2 decimals%';
+----
+true
+
+# exponent forms are read with every digit
+query T
+SELECT rtrim(substr(sap_idoc_encode_segment('ZSEG', {amount: 1.5e5::DOUBLE}, '__TEST_DIR__/zseg.csv'), 1, 15));
+----
+150000.00
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {amount: 1e-5::DOUBLE}, '__TEST_DIR__/zseg.csv');
+----
+has more than 2 decimals
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {amount: 'nan'::DOUBLE}, '__TEST_DIR__/zseg.csv');
+----
+is not a number
+
+# DATS holds the years 0001-9999
+query T
+SELECT substr(sap_idoc_encode_segment('ZSEG', {day: DATE '0001-01-01'}, '__TEST_DIR__/zseg.csv'), 16, 8);
+----
+00010101
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {day: DATE '0001-01-01 (BC)'}, '__TEST_DIR__/zseg.csv');
+----
+outside the years 0001-9999
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {day: DATE '10000-01-01'}, '__TEST_DIR__/zseg.csv');
+----
+outside the years 0001-9999
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {day: 'infinity'::DATE}, '__TEST_DIR__/zseg.csv');
+----
+not a date SAP can hold
+
+statement error
+SELECT sap_idoc_encode_segment('ZSEG', {day: '00000101'}, '__TEST_DIR__/zseg.csv');
+----
+is not a date
+
+statement error
+SELECT sap_idoc_encode_control({idoctyp: 'X', credat: DATE '0001-01-01 (BC)'});
+----
+outside the years 0001-9999

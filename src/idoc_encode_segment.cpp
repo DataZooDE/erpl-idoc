@@ -17,6 +17,7 @@
 // the dictionary is read once, at bind time.
 #include "duckdb.hpp"
 #include "duckdb/common/error_data.hpp"
+#include <cmath>
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/connection.hpp"
@@ -167,13 +168,47 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 }
 
 // A number as SAP's CONDENSEd packed value: digits, '.', every decimal, trailing minus.
+// "1.5e+20" -> "150000000000000000000", "1e-05" -> "0.00001": a DOUBLE's shortest exact text
+// without its exponent, so every digit it has is checked against the field
+std::string ExpandExponent(const std::string &text) {
+	auto e = text.find_first_of("eE");
+	if (e == std::string::npos) {
+		return text;
+	}
+	std::string mant = text.substr(0, e);
+	int64_t exp = std::stoll(text.substr(e + 1));
+	std::string sign;
+	if (!mant.empty() && (mant[0] == '-' || mant[0] == '+')) {
+		sign = mant[0] == '-' ? "-" : "";
+		mant.erase(0, 1);
+	}
+	auto dot = mant.find('.');
+	std::string digits = dot == std::string::npos ? mant : mant.substr(0, dot) + mant.substr(dot + 1);
+	int64_t point = (dot == std::string::npos ? static_cast<int64_t>(mant.size()) : static_cast<int64_t>(dot)) + exp;
+	if (point <= 0) {
+		return sign + "0." + std::string(static_cast<size_t>(-point), '0') + digits;
+	}
+	if (point >= static_cast<int64_t>(digits.size())) {
+		return sign + digits + std::string(static_cast<size_t>(point - static_cast<int64_t>(digits.size())), '0');
+	}
+	return sign + digits.substr(0, static_cast<size_t>(point)) + "." + digits.substr(static_cast<size_t>(point));
+}
+
 std::string FormatDecimal(const std::string &segnam, const EncodeRule &r, const Value &v) {
 	std::string text;
 	switch (v.type().id()) {
 	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::FLOAT:
-		text = v.DefaultCastAs(LogicalType::DECIMAL(38, 9)).ToString();
+	case LogicalTypeId::FLOAT: {
+		// the shortest text that reads back as this value: a cast to DECIMAL first rounded it, so
+		// 1.2300000001 slipped into a 2-decimal field as 1.23
+		auto d = v.GetValue<double>();
+		if (!std::isfinite(d)) {
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: %s is not a number (%s)", segnam, r.name,
+			                            v.ToString(), r.datatype);
+		}
+		text = ExpandExponent(v.ToString());
 		break;
+	}
 	default:
 		text = StringUtil::Replace(v.ToString(), " ", "");
 	}
@@ -244,7 +279,7 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 		bool ok = text.size() == (dats ? 8u : 6u) && text.find_first_not_of("0123456789") == std::string::npos;
 		if (ok && dats && text != "00000000") {
 			int32_t y = std::stoi(text.substr(0, 4)), m = std::stoi(text.substr(4, 2)), d = std::stoi(text.substr(6, 2));
-			ok = Date::IsValid(y, m, d);
+			ok = y >= 1 && Date::IsValid(y, m, d);
 		} else if (ok && !dats) {
 			ok = std::stoi(text.substr(0, 2)) < 24 && std::stoi(text.substr(2, 2)) < 60 &&
 			     std::stoi(text.substr(4, 2)) < 60;
@@ -260,7 +295,17 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 	}
 	if (r.datatype == "DATS" && type == LogicalTypeId::DATE) {
 		int32_t y, m, d;
-		Date::Convert(v.GetValue<date_t>(), y, m, d);
+		auto date = v.GetValue<date_t>();
+		if (!(date != date_t::infinity() && date != date_t::ninfinity())) {
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: %s is not a date SAP can hold", segnam,
+			                            r.name, v.ToString());
+		}
+		Date::Convert(date, y, m, d);
+		if (y < 1 || y > 9999) {
+			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: %s is outside the years 0001-9999 a DATS "
+			                            "holds",
+			                            segnam, r.name, v.ToString());
+		}
 		char buf[16];
 		snprintf(buf, sizeof(buf), "%04d%02d%02d", y, m, d);
 		return buf;

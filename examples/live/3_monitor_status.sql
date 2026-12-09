@@ -48,8 +48,8 @@ UPDATE job.watermark SET since = coalesce((SELECT max(upddat + updtim) FROM arri
 SELECT CASE WHEN (SELECT string_agg(arckey || '=' || status, ' ' ORDER BY arckey) FROM arrived)
                  = 'AG-1001=53 AG-1002=53 AG-1003=53'
             THEN 'PASS each booking arrived once and was posted (status 53), the resend notwithstanding'
-            ELSE error('FAIL statuses: ' || (SELECT string_agg(arckey || '=' || status, ' ' ORDER BY arckey)
-                                               FROM arrived)) END AS check_status;
+            ELSE error('FAIL statuses: ' || coalesce((SELECT string_agg(arckey || '=' || status, ' ' ORDER BY arckey)
+                                               FROM arrived), '(none)')) END AS check_status;
 
 SELECT CASE WHEN (SELECT string_agg(DISTINCT value, ',' ORDER BY value)
                   FROM sap_idoc_decode_fields('stored', 'test/fixtures/flight_dict.csv') WHERE field_name = 'PASSNAME')

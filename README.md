@@ -110,8 +110,7 @@ SELECT idoctyp, count(*) AS idocs FROM sap_idoc_read_control('inbox/*.idoc') GRO
 
 ## 📚 Documentation
 
-**Guides**, to read in order. To follow along, one command puts the sample files in a directory
-(guide 1 says which file is which): `bash scripts/doc_snippets/fixtures.sh ~/idoc-docs`.
+**Guides**, to read in order, with the sample files from the [quick start](#-quick-start).
 
 | Guide | What it covers |
 |---|---|
@@ -191,7 +190,8 @@ SELECT filename, idoctyp FROM sap_idoc_read_control('s3://bucket/idocs/*.idoc', 
 ```
 
 The XML functions (`sap_idoc_read_xml`, `sap_idoc_to_xml`, `sap_idoc_xml_to_records`) take **one
-path** and read the whole file into memory.
+path** (no glob or list). `sap_idoc_read_xml` and `sap_idoc_xml_to_records` read it one IDoc at a
+time, so its size does not matter; `sap_idoc_to_xml` returns the whole document as one value.
 
 #### Typed fields
 
@@ -233,15 +233,21 @@ writing them. A NULL record is always an error, never skipped, and so is a line 
 record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
 One file per group -- per store and day, per partner -- comes from a single COPY: `file_column`
-names each record's file inside the target directory, `order_column` (optional) orders the records
-within a file. The input needs no sort: the records are spooled by file and each file is written at
-the end, one spool bucket in memory at a time. Without `order_column` a file's records keep the
-order they arrive in, which is file order when they come from a reader.
+names each record's file inside the target directory, `order_column` (optional; one or more integer
+columns) orders the records within a file. `record_index` restarts in every IDoc, so a file that
+holds several IDocs is ordered by `(document_key, record_index)`:
 
 ```text
-COPY (SELECT store || '_' || day || '.idoc' AS file, record_index AS ord, raw_record FROM outbound)
-  TO 'out' (FORMAT sap_idoc, file_column 'file', order_column 'ord')
+COPY (SELECT store || '_' || day || '.idoc' AS file, document_key, record_index, raw_record FROM outbound)
+  TO 'out' (FORMAT sap_idoc, file_column 'file', order_column (document_key, record_index))
 ```
+
+The input needs no sort: the records are spooled by file and the files are written at the end,
+sorted in `erpl_idoc_copy_sort_bytes` (256 MB) of memory at a time; a larger group is sorted in
+runs on disk. Without `order_column` a file's records keep the order they arrive in, which is file
+order when they come from a reader. Every file is written under a temporary name and renamed into
+place once all are written: a COPY that fails publishes none, and a file of the same name is
+replaced.
 
 DuckDB's `PARTITION_BY` writes the same bytes into Hive folders (`out/store=S001/data_0.idoc`), but
 needs the records sorted first.
@@ -252,8 +258,8 @@ into the port folder.
 
 | Function | Produces |
 |---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field takes a DOUBLE's full text (`0.30000000000000004`) |
-| `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`; rows come in no particular order |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
+| `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`. Its output rows come in no particular order: `ORDER BY document_key, segnum` where order matters |
 | `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises. Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
 | `sap_idoc_encode_control(values)` | an `EDI_DC40` record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME, the rest stay blank) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
@@ -274,7 +280,10 @@ severity, message`); no rows means sound. `document_key` restarts in every file,
 `(filename, document_key)`; `filename` is NULL for a table without a `filename` column.
 Files are validated one IDoc at a time, so memory stays flat at any volume: a million IDocs in
 500,000 files take ~0.3 GB ([bench](bench/README.md)). A table of records is grouped per IDoc
-first, which holds the table's records once more.
+first, which holds the table's records once more. A file that cannot be read as records at all
+(it ends inside a record, or a record is misaligned) is not a finding: it stops the query with an
+error naming the file and the byte, like every reader. Sort such files out first
+([guide 5](docs/guides/05-files-and-formats.md#damaged-files)), or validate file by file.
 - Structure rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
   `mandatory_missing` (per parent instance), `segnum_not_canonical`.
 - Envelope rules: `docnum_mismatch`, `mandt_mismatch`, `idoctyp_mismatch`, `cimtyp_mismatch`,

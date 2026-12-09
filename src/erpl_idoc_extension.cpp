@@ -35,6 +35,10 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	                          "Read an IDoc file of at least twice this many bytes with several threads, in ranges of "
 	                          "about this size cut at control records (0 = one thread per file).",
 	                          LogicalTypeId::BIGINT, Value::BIGINT(32 * 1024 * 1024));
+	config.AddExtensionOption("erpl_idoc_copy_sort_bytes",
+	                          "Memory a grouped COPY (file_column) sorts in at a time; a larger group is sorted in "
+	                          "runs of this size on disk and merged.",
+	                          LogicalTypeId::BIGINT, Value::BIGINT(256 * 1024 * 1024));
 	config.AddExtensionOption("erpl_idoc_split_threads",
 	                          "At most this many threads read the ranges of a split IDoc file (0 = all of DuckDB's "
 	                          "threads); each thread of an order-keeping COPY or CREATE TABLE AS buffers its rows.",

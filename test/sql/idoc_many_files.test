@@ -1,0 +1,67 @@
+# name: test/sql/idoc_many_files.test
+# description: an order-keeping sink (CREATE TABLE AS, COPY) over thousands of files. The readers'
+#              batch index once put the file number in the upper 32 bits, which passes DuckDB's
+#              batch index limit (10^13) from about the 2,330th file on: an INTERNAL error that
+#              invalidated the database. SAP file ports write one IDoc per file, so thousands of
+#              files are ordinary.
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+SET threads=4;
+
+# 3,000 one-IDoc files, written in one grouped COPY
+statement ok
+COPY (SELECT 'f' || lpad(i::VARCHAR, 5, '0') || '.idoc' AS file, record_index AS ord, raw_record
+      FROM range(3000) t(i), sap_idoc_read_raw('test/fixtures/flight.idoc'))
+  TO '__TEST_DIR__/many' (FORMAT sap_idoc, file_column 'file', order_column 'ord');
+
+statement ok
+CREATE TABLE raw AS SELECT * FROM sap_idoc_read_raw('__TEST_DIR__/many/*.idoc', filename := true);
+
+query II
+SELECT count(*), count(DISTINCT filename) FROM raw;
+----
+9000	3000
+
+# every file's records in file order, as the source file has them
+query I
+SELECT count(*) FROM (
+  SELECT filename, list(record_index ORDER BY rowid) AS got, list(record_index ORDER BY record_index) AS want
+  FROM raw GROUP BY filename) WHERE got <> want;
+----
+0
+
+statement ok
+CREATE TABLE ctl AS SELECT * FROM sap_idoc_read_control('__TEST_DIR__/many/*.idoc');
+
+query I
+SELECT count(*) FROM ctl;
+----
+3000
+
+statement ok
+CREATE TABLE seg AS SELECT * FROM sap_idoc_read_segment('__TEST_DIR__/many/*.idoc', 'E1BPSBONEW', 'test/fixtures/flight_dict.csv');
+
+query I
+SELECT count(*) FROM seg;
+----
+3000
+
+statement ok
+CREATE TABLE fields AS SELECT * FROM sap_idoc_read_fields('__TEST_DIR__/many/*.idoc', 'test/fixtures/flight_dict.csv', filename := true);
+
+query I
+SELECT count(DISTINCT filename) FROM fields;
+----
+3000
+
+# a COPY of all records without ORDER BY keeps file order: 3,000 copies of the source file, back to back
+statement ok
+COPY (SELECT raw_record FROM sap_idoc_read_raw('__TEST_DIR__/many/*.idoc')) TO '__TEST_DIR__/all.idoc' (FORMAT sap_idoc);
+
+query I
+SELECT (SELECT size FROM read_blob('__TEST_DIR__/all.idoc')) = 3000 * (SELECT size FROM read_blob('test/fixtures/flight.idoc'));
+----
+true
