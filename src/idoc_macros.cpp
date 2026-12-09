@@ -248,12 +248,23 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_sap_records",
      {"idoc_filter", nullptr},
      {{"batch_size", "100"}, {nullptr, nullptr}},
-     "WITH c AS (SELECT docnum, mandt FROM sap_idoc_sap_control(idoc_filter)), "
+     "WITH c AS (SELECT * FROM sap_idoc_sap_control(idoc_filter)), "
      "     r AS (SELECT wa FROM __erpl_idoc_sap_edid4((SELECT docnum FROM c ORDER BY docnum), batch_size)), "
      "     seg AS ( "
      "  SELECT substr(wa, 1, 16) AS docnum, substr(wa, 17, 6) AS segnum, trim(substr(wa, 23, 30)) AS segnam, "
      "         substr(wa, 53, 6) AS psgnum, substr(wa, 59, 2) AS hlevel, substr(wa, 61) AS sdata "
      "  FROM r) "
+     // the control record, from EDIDC: the IDoc is then whole, as sap_idoc_validate and a resend
+     // with sap_idoc_send_records need it
+     "SELECT CAST(c.docnum AS BIGINT) AS document_key, 0 AS record_index, 'C' AS record_type, "
+     "       sap_idoc_encode_control({tabnam: 'EDI_DC40', mandt: c.mandt, docnum: c.docnum, status: c.status, "
+     "         direct: c.direct, idoctyp: c.idoctyp, cimtyp: c.cimtyp, mestyp: c.mestyp, sndpor: c.sndpor, "
+     "         sndprt: c.sndprt, sndprn: c.sndprn, rcvpor: c.rcvpor, rcvprt: c.rcvprt, rcvprn: c.rcvprn, "
+     "         credat: c.credat, cretim: c.cretim, arckey: c.arckey}) AS raw_record, "
+     "       c.docnum, NULL::VARCHAR AS segnam, NULL::VARCHAR AS segnum, NULL::VARCHAR AS psgnum, "
+     "       NULL::VARCHAR AS hlevel, NULL::VARCHAR AS sdata "
+     "FROM c "
+     "UNION ALL "
      "SELECT CAST(seg.docnum AS BIGINT) AS document_key, CAST(seg.segnum AS INTEGER) AS record_index, "
      "       'D' AS record_type, "
      "       sap_idoc_encode_data_record(seg.segnam, c.mandt, CAST(seg.docnum AS BIGINT), CAST(seg.segnum AS BIGINT), "
@@ -408,7 +419,8 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Read the status history of IDocs from SAP (EDIDS) over erpl_rfc, for one sap_idoc_sap_filter: one row "
 	    "per status record with statxt and stapa1..4 as stored, and 'message' with the variables filled in "
 	    "(&1..&4 and positional &). Requires erpl_rfc.",
-	    "Read IDoc data records from SAP (EDID4) over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects, "
+	    "Read IDocs from SAP over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects: per IDoc its control "
+	    "record (record_index 0, from EDIDC) and its data records (EDID4), read "
 	    "batch_size IDocs per call (default 100), in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
 	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
 	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "
