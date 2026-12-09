@@ -33,13 +33,21 @@ SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
 ----
 3
 
-statement ok
-SET erpl_idoc_split_size = '12 parsecs';
-
+# a bad value fails when it is SET, not in a later query that happens to read it
 statement error
-SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+SET erpl_idoc_split_size = '12 parsecs';
 ----
 erpl_idoc_split_size
+
+statement error
+SET erpl_idoc_copy_sort_memory = 'nope';
+----
+erpl_idoc_copy_sort_memory
+
+statement error
+SET erpl_idoc_split_threads = -5;
+----
+erpl_idoc_split_threads
 
 statement ok
 RESET erpl_idoc_split_size;
