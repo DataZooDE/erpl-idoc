@@ -75,10 +75,11 @@ CREATE OR REPLACE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', ge
 
 CREATE OR REPLACE TABLE outbound AS
 SELECT document_key, 0 AS record_index, 'C' AS record_type,
-       sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', 'WPUBON01', '', 'WPUBON', '', '', '',
-                                '', '', 'POSDM', 'LS', '', 'STORE_' || store, '', '', 'SAPA4H', 'LS', '', 'A4HCLNT001',
-                                '', '', strftime(business_day, '%Y%m%d'), '235900', '', '', '',
-                                store || '-' || strftime(business_day, '%Y%m%d'), '']) AS raw_record
+       sap_idoc_encode_control({tabnam: 'EDI_DC40', mandt: '001', direct: '2', idoctyp: 'WPUBON01', mestyp: 'WPUBON',
+                                sndpor: 'POSDM', sndprt: 'LS', sndprn: 'STORE_' || store,
+                                rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001',
+                                credat: business_day, cretim: TIME '23:59:00',
+                                arckey: store || '-' || strftime(business_day, '%Y%m%d')}) AS raw_record
 FROM idocs
 UNION ALL
 SELECT document_key, segnum, 'D', sap_idoc_encode_data_record(segnam, '001', 0, segnum, psgnum, hlevel, sdata)

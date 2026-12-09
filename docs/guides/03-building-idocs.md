@@ -69,27 +69,26 @@ SELECT document_key, segnam, segnum, psgnum, hlevel FROM numbered ORDER BY docum
 
 ## 3. Records
 
-The control record has 36 fields in a fixed order; `sap_idoc_encode_control` takes them as a list.
-Only a few matter for inbound processing, and a macro with those as parameters keeps the list
-readable. The positions are the columns of `sap_idoc_read_control`, in order:
+The control record has 36 fields. `sap_idoc_encode_control` takes the ones you set by name, as a
+STRUCT; the others stay blank. Only a few matter for inbound processing, and a macro with those as
+parameters keeps it readable. The names are the columns of `sap_idoc_read_control`:
 
 ```sql
 CREATE MACRO control_record(idoctyp, mestyp, sender, receiver, arckey) AS
-  sap_idoc_encode_control([
-    'EDI_DC40', '001',            -- TABNAM, MANDT (the client)
-    '', '', '',                   -- DOCNUM (empty: SAP numbers an inbound IDoc), DOCREL, STATUS
-    '2', '', '', '',              -- DIRECT (2 = inbound), OUTMOD, EXPRSS, TEST
-    idoctyp, '', mestyp,          -- IDOCTYP, CIMTYP (an extension), MESTYP
-    '', '', '', '', '',           -- MESCOD, MESFCT, STD, STDVRS, STDMES
-    'SAPA4H', 'LS', '', sender,   -- SNDPOR (sender port), SNDPRT (partner type), SNDPFC, SNDPRN (partner)
-    '', '',                       -- SNDSAD, SNDLAD
-    'SAPA4H', 'LS', '', receiver, -- RCVPOR, RCVPRT, RCVPFC, RCVPRN
-    '', '',                       -- RCVSAD, RCVLAD
-    '', '',                       -- CREDAT (YYYYMMDD), CRETIM (HHMMSS)
-    '', '', '',                   -- REFINT, REFGRP, REFMES
-    arckey, ''                    -- ARCKEY (your key for this IDoc), SERIAL
-  ]);
+  sap_idoc_encode_control({
+    tabnam: 'EDI_DC40', mandt: '001',  -- the client; DOCNUM stays empty: SAP numbers an inbound IDoc
+    direct: '2',                       -- 2 = inbound
+    idoctyp: idoctyp, mestyp: mestyp,  -- cimtyp: an extension, if there is one
+    sndpor: 'SAPA4H', sndprt: 'LS', sndprn: sender,     -- sender port, partner type, partner
+    rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: receiver,
+    arckey: arckey                     -- your key for this IDoc
+  });
+```
 
+A field name that `EDI_DC40` does not have is an error, so a typo cannot put a value in the wrong
+field. (A LIST of all 36 values in their order works too.)
+
+```sql
 CREATE TABLE outbound AS
 SELECT booking_id AS document_key, 0 AS record_index, 'C' AS record_type,
        control_record('FLIGHTBOOKING_CREATEFROMDAT01', 'FLIGHTBOOKING_CREATEFROMDAT',
