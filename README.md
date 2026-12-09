@@ -172,7 +172,9 @@ constant memory: a glob or list one thread per file, and a large file (from twic
 `erpl_idoc_split_size`, `'32MiB'`, on) several threads at once, in ranges cut where an IDoc starts.
 The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
 keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
-**within each file**, so across files join on `(filename, document_key)`:
+**within each file**, so across files join on `(filename, document_key)`. The readers return SAP's
+`segnum`, `psgnum` and `hlevel` as the text the file holds (`'000002'`); `sap_idoc_validate` and
+`sap_idoc_number` return them as integers:
 
 ```sql
 SELECT regexp_extract(c.filename, '[^/]+$') AS file, c.document_key, c.idoctyp, s.passname
@@ -265,7 +267,7 @@ into the port folder.
 
 | Function | Produces |
 |---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank (it reads back as that text), text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
 | `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`. Its output rows come in no particular order: `ORDER BY document_key, segnum` where order matters |
 | `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises. Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |

@@ -427,8 +427,8 @@ void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	RegisterDocScalarFunction(
 	    loader, std::move(err),
 	    "Why sap_idoc_encode_segment would reject a row: NULL when the values encode, otherwise the error the "
-	    "encode would raise (a value longer than its field, not a date, too many decimals, ...). One bad value "
-	    "no longer stops a batch: keep the rows where it is NULL and report the others with their reason. "
+	    "encode would raise (a value longer than its field, not a date, too many decimals, ...). Lets one bad "
+	    "row be reported with its reason instead of stopping the batch: keep the rows where it is NULL. "
 	    "Errors of the arguments themselves (an unknown segment or field) still raise.",
 	    {"SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, passname: name}, "
 	     "'fb.dict.parquet') AS reason FROM bookings WHERE reason IS NOT NULL"},
