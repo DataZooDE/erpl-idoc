@@ -96,3 +96,14 @@ statement error
 COPY (SELECT 'x.idoc' AS file, raw_record FROM recs) TO 's3://bucket/out' (FORMAT sap_idoc, file_column 'file');
 ----
 local directory
+
+# a prepared COPY: its OVERWRITE* options cannot be read from the statement text, so a directory
+# with files in it is refused -- and the error says why
+statement ok
+PREPARE grouped AS COPY (SELECT 'p.idoc' AS file, raw_record FROM recs WHERE document_key = 1)
+  TO '__TEST_DIR__/port' (FORMAT sap_idoc, file_column 'file', OVERWRITE_OR_IGNORE);
+
+statement error
+EXECUTE grouped;
+----
+could not be read

@@ -43,6 +43,7 @@ struct IdocWriteBindData : public TableFunctionData {
 	// what to do with the files already in the target directory, as DuckDB does for a COPY into a
 	// directory (PARTITION_BY): refuse unless OVERWRITE, OVERWRITE_OR_IGNORE or APPEND
 	enum class Existing { REFUSE, OVERWRITE, OVERWRITE_OR_IGNORE, APPEND } existing = Existing::REFUSE;
+	bool existing_known = true; // false: the statement text could not be read (a prepared statement)
 	idx_t record_col = 0;
 	idx_t file_col = 0;
 	vector<idx_t> order_cols;
@@ -168,6 +169,7 @@ static string ParseSingleStringOption(const vector<Value> &values, const string 
 // by it itself). Anything that cannot be read that way (a prepared statement, say) falls back to
 // refusing a directory with files in it, the safe default.
 struct StatementCopyOptions {
+	bool read = false; // the COPY statement was found in the query text
 	IdocWriteBindData::Existing existing = IdocWriteBindData::Existing::REFUSE;
 	vector<std::string> order_by;
 };
@@ -192,6 +194,7 @@ static StatementCopyOptions ReadStatementCopyOptions(ClientContext &context) {
 			if (info.is_from || !StringUtil::CIEquals(format, "sap_idoc")) {
 				continue;
 			}
+			result.read = true;
 			// DuckDB 2.0's parser leaves the options as values
 			for (auto &opt : info.options) {
 				auto key = StringUtil::Lower(duckdb_compat::Str(opt.first));
@@ -380,6 +383,7 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 	}
 	if (result->grouped) {
 		result->existing = statement_options.existing;
+		result->existing_known = statement_options.read;
 	}
 	if (!result->segment_lengths.empty() && result->framing == Framing::FIXED) {
 		throw BinderException("COPY (FORMAT sap_idoc): records cut to their segment (dict) need line framing; "
@@ -410,8 +414,11 @@ static unique_ptr<GlobalFunctionData> IdocWriteInitGlobal(ClientContext &context
 		} else if (bind.existing == IdocWriteBindData::Existing::REFUSE && !FilesUnder(fs, file_path).empty()) {
 			// DuckDB's words for a COPY into a directory
 			throw IOException("Directory \"%s\" is not empty! Enable OVERWRITE option to overwrite files (or "
-			                  "OVERWRITE_OR_IGNORE to replace files of the same name only, APPEND to add files)",
-			                  file_path);
+			                  "OVERWRITE_OR_IGNORE to replace files of the same name only, APPEND to add files)%s",
+			                  file_path,
+			                  bind.existing_known ? ""
+			                                      : ". The statement's options could not be read (a prepared "
+			                                        "statement?): run the COPY as plain SQL");
 		}
 		// a name of its own, so COPYs into the same directory never share (or remove) a spool;
 		// spool_dir is set only once this COPY has created it
