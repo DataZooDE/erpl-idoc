@@ -235,7 +235,11 @@ inline unique_ptr<GlobalTableFunctionState> MakeIdocGlobal(ClientContext &contex
 	g->files = std::move(files);
 	// A large file is cut into ranges at control records, so each range holds whole IDocs and the
 	// records keep their numbering. Not when lenient: it stops at damage, which ranges would skip.
-	const uint64_t split = lenient ? 0 : IdocSplitBytes(context);
+	// Only when the scan has fewer files than threads: otherwise the files keep every thread busy
+	// on their own, and finding the large ones would open every file, one after the other, before
+	// reading starts (2-3 s for 500,000 files; a request each on a remote store).
+	const idx_t threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	const uint64_t split = (lenient || g->files.size() >= threads) ? 0 : IdocSplitBytes(context);
 	auto &fs = FileSystem::GetFileSystem(context);
 	for (idx_t f = 0; f < g->files.size(); f++) {
 		vector<erpl_idoc::IdocRange> ranges;
