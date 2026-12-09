@@ -3,6 +3,7 @@
 #include "erpl_idoc_extension.hpp"
 #include "idoc_functions.hpp"
 #include "idoc_doc.hpp"
+#include "idoc_multifile.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -24,6 +25,20 @@ static void OnTelemetryKey(ClientContext &, SetScope, Value &parameter) {
 	PostHogTelemetry::Instance().SetAPIKey(parameter.GetValue<std::string>());
 }
 
+// The size settings are checked when they are SET, not in whichever later query reads them.
+static void OnSplitSize(ClientContext &, SetScope, Value &parameter) {
+	IdocParseSize("erpl_idoc_split_size", parameter.ToString());
+}
+static void OnCopySortMemory(ClientContext &, SetScope, Value &parameter) {
+	IdocParseSize("erpl_idoc_copy_sort_memory", parameter.ToString());
+}
+static void OnSplitThreads(ClientContext &, SetScope, Value &parameter) {
+	if (!parameter.IsNull() && parameter.GetValue<int64_t>() < 0) {
+		throw InvalidInputException("erpl_idoc_split_threads: %s is not a number of threads (0 = all of DuckDB's)",
+		                            parameter.ToString());
+	}
+}
+
 static void RegisterConfiguration(DatabaseInstance &instance) {
 	auto &config = DBConfig::GetConfig(instance);
 	config.AddExtensionOption("erpl_telemetry_enabled",
@@ -34,15 +49,15 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	config.AddExtensionOption("erpl_idoc_split_size",
 	                          "Read an IDoc file of at least twice this size with several threads, in ranges of about "
 	                          "this size cut at control records, e.g. '32MiB' ('0' = one thread per file).",
-	                          LogicalTypeId::VARCHAR, Value("32MiB"));
+	                          LogicalTypeId::VARCHAR, Value("32MiB"), OnSplitSize);
 	config.AddExtensionOption("erpl_idoc_copy_sort_memory",
 	                          "Memory a grouped COPY (file_column) sorts in at a time, e.g. '256MiB'; a larger group is "
 	                          "sorted in runs on disk and merged.",
-	                          LogicalTypeId::VARCHAR, Value("256MiB"));
+	                          LogicalTypeId::VARCHAR, Value("256MiB"), OnCopySortMemory);
 	config.AddExtensionOption("erpl_idoc_split_threads",
 	                          "At most this many threads read the ranges of a split IDoc file (0 = all of DuckDB's "
 	                          "threads); each thread of an order-keeping COPY or CREATE TABLE AS buffers its rows.",
-	                          LogicalTypeId::BIGINT, Value::BIGINT(8));
+	                          LogicalTypeId::BIGINT, Value::BIGINT(8), OnSplitThreads);
 }
 
 // Minimal M0 smoke function: proves the extension loads and registers.
