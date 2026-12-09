@@ -296,7 +296,7 @@ std::string FormatValue(const std::string &segnam, const EncodeRule &r, const Va
 	if (r.datatype == "DATS" && type == LogicalTypeId::DATE) {
 		int32_t y, m, d;
 		auto date = v.GetValue<date_t>();
-		if (!Date::IsFinite(date)) {
+		if (!(date != date_t::infinity() && date != date_t::ninfinity())) {
 			throw InvalidInputException("sap_idoc_encode_segment: %s-%s: %s is not a date SAP can hold", segnam,
 			                            r.name, v.ToString());
 		}
