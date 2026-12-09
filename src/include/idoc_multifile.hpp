@@ -470,6 +470,24 @@ inline OperatorPartitionData IdocPartitionData(ClientContext &, TableFunctionGet
 	return OperatorPartitionData((l.current_unit << g.chunk_bits) | chunk);
 }
 
+// An error while slicing or decoding a record (a code page that does not fit, ...) names the file
+// and the record, as a framing error does (#66): among a glob of files nobody could tell which.
+template <class FN>
+inline void IdocScanNamed(TableFunctionInput &data_p, FN &&scan) {
+	try {
+		scan();
+	} catch (Exception &) {
+		throw;
+	} catch (std::exception &e) {
+		auto &l = data_p.local_state->Cast<IdocLocalState>();
+		if (l.has_pending && !l.current_file.empty()) {
+			throw InvalidInputException("%s: record #%lld: %s", l.current_file,
+			                            (long long)l.pending.record_index + 1, e.what());
+		}
+		throw InvalidInputException("%s", e.what());
+	}
+}
+
 inline void IdocConsume(IdocLocalState &l) {
 	l.has_pending = false;
 	l.field_cursor = 0;

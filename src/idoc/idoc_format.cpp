@@ -616,12 +616,13 @@ bool RecordStreamer::Next(IdocRecord &out) {
 		return Emit(std::move(rec), out);
 	}
 
-	// TERMINATED_LF / TERMINATED_CRLF: read until the next '\n', bounded by one record. Blank lines
+	// TERMINATED_LF / TERMINATED_CRLF: read until the next '\n', bounded by one record -- 1063
+	// characters, up to four bytes each in UTF-8 (#45), as the range planner bounds it. Blank lines
 	// are skipped (#66).
 	for (;;) {
 	size_t nl;
 	while ((nl = buf_.find('\n')) == std::string::npos) {
-		if (buf_.size() > DATA_RECORD_LEN + 2) {
+		if (buf_.size() > DATA_RECORD_LEN * 4 + 2) {
 			if (lenient_) {
 				buf_.clear();
 				return false;

@@ -148,7 +148,12 @@ static std::string SegnumText(const std::string &raw) {
 	return i == std::string::npos ? std::string("0") : RTrim(raw.substr(i));
 }
 
+static void ReadSegmentScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 static void ReadSegmentScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	IdocScanNamed(data_p, [&] { ReadSegmentScanInner(context, data_p, output); });
+}
+
+static void ReadSegmentScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<ReadSegmentBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
@@ -290,7 +295,12 @@ static unique_ptr<GlobalTableFunctionState> ReadFieldsInitGlobal(ClientContext &
 	return g;
 }
 
+static void ReadFieldsScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 static void ReadFieldsScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	IdocScanNamed(data_p, [&] { ReadFieldsScanInner(context, data_p, output); });
+}
+
+static void ReadFieldsScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<ReadFieldsBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();

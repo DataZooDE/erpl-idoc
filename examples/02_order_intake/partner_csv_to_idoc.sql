@@ -97,13 +97,13 @@ FROM accepted;
 CREATE OR REPLACE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', getvariable('structure'));
 
 -- --- 3b. control records, then the IDoc records -------------------------------
--- The 36 EDI_DC40 fields in their order; only a handful matter for inbound processing.
+-- The EDI_DC40 fields that matter for inbound processing, by name; the others stay blank.
 CREATE OR REPLACE MACRO control_record(idoctyp, mestyp, partner_system, arckey) AS
-  sap_idoc_encode_control(['EDI_DC40', '001', '', '', '', '2', '', '', '', idoctyp, '', mestyp, '', '', '', '', '',
-                           'SAPA4H', 'LS', '', partner_system, '', '',          -- sender port / type / partner
-                           'SAPA4H', 'LS', '', 'A4HCLNT001', '', '',            -- receiver
-                           strftime(getvariable('run_at'), '%Y%m%d'), strftime(getvariable('run_at'), '%H%M%S'), '', '', '',
-                           arckey, '']);
+  sap_idoc_encode_control({tabnam: 'EDI_DC40', mandt: '001', direct: '2', idoctyp: idoctyp, mestyp: mestyp,
+                           sndpor: 'SAPA4H', sndprt: 'LS', sndprn: partner_system,   -- sender port / type / partner
+                           rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001',    -- receiver
+                           credat: getvariable('run_at')::DATE, cretim: getvariable('run_at')::TIME,
+                           arckey: arckey});
 
 CREATE OR REPLACE TABLE outbound AS
 SELECT a.document_key, 0 AS record_index, 'C' AS record_type,

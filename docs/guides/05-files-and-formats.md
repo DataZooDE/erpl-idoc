@@ -40,6 +40,11 @@ byte, so reading with the wrong one of those gives wrong characters, not an erro
 UTF-8 file read as latin-1 comes out `MÃ¼ller`. Check one known name when you settle on a code page
 for a partner's files.
 
+One case cannot be told apart: a line of exactly 1063 bytes with multi-byte characters in it is
+read as a line in byte widths, so the fields after the first umlaut shift. That happens only when
+the characters missing from a short segment are made up exactly by multi-byte ones; check a known
+field when a partner's file port writes UTF-8.
+
 A UTF-8 byte-order mark (BOM) at the start of a file, as some Windows tools write, is skipped.
 So are blank lines in a file with one record per line.
 

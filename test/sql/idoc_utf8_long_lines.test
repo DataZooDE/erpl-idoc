@@ -1,0 +1,45 @@
+# name: test/sql/idoc_utf8_long_lines.test
+# description: a line of a Unicode file port is 1063 characters, up to ~4 KB in UTF-8; reading it
+#              must not depend on where the read buffer is cut (crew review of v2026.12.09)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE src AS SELECT * FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+# 30 IDocs whose passenger segment is full of umlauts and CJK text -- each data line 1063
+# characters, far more bytes
+statement ok
+CREATE TABLE wide AS
+SELECT d AS document_key, r.record_index AS ord, r.record_type,
+       CASE WHEN r.record_type = 'D' AND r.record_index = 2
+            THEN substr(r.raw_record::VARCHAR, 1, 163) || repeat(CASE WHEN d % 2 = 0 THEN 'ü' ELSE '漢' END, 900)
+            ELSE r.raw_record::VARCHAR END AS raw_record
+FROM range(1, 31) t(d), src r;
+
+query I
+SELECT count(*) FROM wide WHERE length(raw_record) <> CASE WHEN record_type = 'C' THEN 524 ELSE 1063 END;
+----
+0
+
+statement ok
+COPY (SELECT raw_record FROM wide ORDER BY document_key, ord) TO '__TEST_DIR__/wide.idoc' (FORMAT sap_idoc, framing 'lf');
+
+query II
+SELECT count(*), count(DISTINCT document_key) FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc');
+----
+90	30
+
+query I
+SELECT count(*) FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc', lenient := true);
+----
+90
+
+# the records come back as written
+query I
+SELECT count(*) FROM (
+  SELECT decode(raw_record) FROM sap_idoc_read_raw('__TEST_DIR__/wide.idoc')
+  EXCEPT ALL SELECT raw_record FROM wide);
+----
+0

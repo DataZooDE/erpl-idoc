@@ -94,7 +94,12 @@ static unique_ptr<FunctionData> ReadIdocBind(ClientContext &context, TableFuncti
 	return std::move(bind);
 }
 
+static void ReadIdocScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 static void ReadIdocScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	IdocScanNamed(data_p, [&] { ReadIdocScanInner(context, data_p, output); });
+}
+
+static void ReadIdocScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<IdocReadBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
@@ -154,7 +159,12 @@ static unique_ptr<FunctionData> ReadIdocControlBind(ClientContext &context, Tabl
 	return std::move(bind);
 }
 
+static void ReadIdocControlScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 static void ReadIdocControlScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	IdocScanNamed(data_p, [&] { ReadIdocControlScanInner(context, data_p, output); });
+}
+
+static void ReadIdocControlScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<IdocReadBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();
@@ -204,7 +214,12 @@ static unique_ptr<FunctionData> ReadIdocRawBind(ClientContext &context, TableFun
 	return std::move(bind);
 }
 
+static void ReadIdocRawScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 static void ReadIdocRawScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	IdocScanNamed(data_p, [&] { ReadIdocRawScanInner(context, data_p, output); });
+}
+
+static void ReadIdocRawScanInner(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<IdocReadBindData>();
 	auto &g = data_p.global_state->Cast<IdocGlobalState>();
 	auto &l = data_p.local_state->Cast<IdocLocalState>();

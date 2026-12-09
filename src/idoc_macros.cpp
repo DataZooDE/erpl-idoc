@@ -45,26 +45,26 @@ static const IdocScalarMacro IDOC_SCALAR_MACROS[] = {
     {"sap_idoc_sap_filter",
      "(mestyp := '', since := NULL, exclusive := false, docnum_from := '', docnum_to := '') AS "
      "struct_pack( "
-     "  mestyp := mestyp, since := CAST(since AS TIMESTAMP), exclusive := exclusive, "
-     "  docnum_from := CASE WHEN docnum_from = '' THEN '' ELSE lpad(docnum_from, 16, '0') END, "
-     "  docnum_to := CASE WHEN docnum_to = '' THEN '' ELSE lpad(docnum_to, 16, '0') END, "
-     "  edidc_where := CASE WHEN mestyp = '' AND since IS NULL AND docnum_from = '' AND docnum_to = '' "
+     "  mestyp := mestyp, since := CAST(since AS TIMESTAMP), exclusive := coalesce(exclusive, false), "
+     "  docnum_from := CASE WHEN coalesce(docnum_from, '') = '' THEN '' ELSE lpad(docnum_from, 16, '0') END, "
+     "  docnum_to := CASE WHEN coalesce(docnum_to, '') = '' THEN '' ELSE lpad(docnum_to, 16, '0') END, "
+     "  edidc_where := CASE WHEN coalesce(mestyp, '') = '' AND since IS NULL AND coalesce(docnum_from, '') = '' AND coalesce(docnum_to, '') = '' "
      "    THEN error('sap_idoc_sap_filter: give mestyp, since or a docnum range') "
      "    ELSE concat_ws(' AND ', "
-     "      CASE WHEN mestyp <> '' THEN 'MESTYP EQ ''' || replace(mestyp, '''', '') || '''' END, "
+     "      CASE WHEN coalesce(mestyp, '') <> '' THEN 'MESTYP EQ ''' || replace(mestyp, '''', '') || '''' END, "
      "      CASE WHEN since IS NOT NULL THEN "
      "        '( UPDDAT GT ''' || strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || ''' OR ( UPDDAT EQ ''' || "
      "        strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || ''' AND UPDTIM ' || CASE WHEN exclusive THEN 'GT' ELSE 'GE' END || "
      "        ' ''' || strftime(CAST(since AS TIMESTAMP), '%H%M%S') || ''' ) )' END, "
-     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
-     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END) END, "
+     "      CASE WHEN coalesce(docnum_from, '') <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN coalesce(docnum_to, '') <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END) END, "
      "  edids_where := concat_ws(' AND ', "
-     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
-     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN coalesce(docnum_from, '') <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN coalesce(docnum_to, '') <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END, "
      "      CASE WHEN since IS NOT NULL THEN 'LOGDAT GE ''' || strftime(CAST(since AS TIMESTAMP), '%Y%m%d') || '''' END), "
      "  edid4_where := concat_ws(' AND ', "
-     "      CASE WHEN docnum_from <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
-     "      CASE WHEN docnum_to <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END)) "},
+     "      CASE WHEN coalesce(docnum_from, '') <> '' THEN 'DOCNUM GE ''' || lpad(replace(docnum_from, '''', ''), 16, '0') || '''' END, "
+     "      CASE WHEN coalesce(docnum_to, '') <> '' THEN 'DOCNUM LE ''' || lpad(replace(docnum_to, '''', ''), 16, '0') || '''' END)) "},
     // The SQL for a relation argument: a file path goes to its reader by extension (a record
     // source with an unknown extension, or a glob, is an IDoc file), anything else is a table or
     // view name. query_table() cannot be used: it parses a path with a dot in a directory name

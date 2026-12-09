@@ -139,6 +139,11 @@ duckdb_functions() WHERE function_name LIKE 'sap_idoc_%'`.
 
 ## 📖 Function reference
 
+An argument that names a dictionary, a structure or a table of records is a **file** when it ends
+in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (in any case) -- or, for records, `.idoc`,
+`.txt`, `.dat`, a glob, or any path with a directory (`./po.edi`) -- and otherwise a **table or
+view** name. A name that is neither is refused, never run as SQL.
+
 ### Reading
 
 | Function | What you get |
@@ -156,7 +161,7 @@ the same way as a file:
 | Function | What you get |
 |---|---|
 | `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table or file shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
-| `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike |
+| `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike. It slices `sdata` as `segnam`'s fields without checking that the record is one: filter on the segment name first (`WHERE segnam = …`) |
 | `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
 
 Parameters of the flat-file readers:
@@ -301,6 +306,9 @@ error naming the file and the byte, like every reader. Sort such files out first
 - Value rules, from the dictionary: `numc_invalid`, `dats_invalid`, `tims_invalid`, `dec_invalid`,
   `data_outside_fields`.
 
+IDoc-XML is validated through its records: `CREATE TABLE recs AS SELECT * FROM
+sap_idoc_xml_to_records('in.xml', dict)`, then `sap_idoc_validate('recs', …)`.
+
 Occurrences and mandatory segments are SAP's own: a group of segments repeats as often as SAP's
 definition of the group allows (`GRP_OCCMAX` in `IDOCTYPE_READ_COMPLETE`). Business rules ("does the
 flight exist?") are SQL joins of your own.
@@ -437,6 +445,19 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.
+
+---
+
+## ⬆️ Upgrading from v2026.11.x
+
+- `sap_idoc_encode_control` takes a STRUCT of the fields to set, or a LIST of **all 36** fields;
+  a shorter list, which earlier releases padded, is an error, so a value cannot land in the wrong
+  field.
+- `sap_idoc_sap_records` returns a control record per IDoc (`record_type 'C'`, `record_index 0`)
+  besides the data records; a plain `count(*)` grows by one row per IDoc.
+- The encoders refuse what they used to cut or round: a value longer than its field, a DOUBLE in a
+  text field or with more decimals than the field, a date outside 0001-9999, a control character.
+- The readers keep file and record order, so a `COPY` of one file needs no `ORDER BY`.
 
 ---
 
