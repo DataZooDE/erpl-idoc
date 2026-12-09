@@ -1,0 +1,51 @@
+# name: test/sql/idoc_sources.test
+# description: a dictionary, structure or records argument means the same in every function: a file
+#              by its extension (any case; .csv, .csv.gz, .tsv, .parquet, .json), else a table or view
+#              name (design review of the release candidate)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+COPY (SELECT * FROM read_csv_auto('test/fixtures/flight_dict.csv')) TO '__TEST_DIR__/D.CSV' (HEADER);
+
+statement ok
+COPY (SELECT * FROM read_csv_auto('test/fixtures/flight_dict.csv')) TO '__TEST_DIR__/d.csv.gz' (HEADER);
+
+statement ok
+CREATE TABLE dict_t AS SELECT * FROM read_csv_auto('test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+foreach dict __TEST_DIR__/D.CSV __TEST_DIR__/d.csv.gz dict_t
+
+# a table-name function (decode_fields) and a constant-dictionary function (encode_segment,
+# read_segment) read the same argument the same way
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '${dict}') WHERE field_name = 'PASSNAME';
+----
+1
+
+query I
+SELECT length(sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, '${dict}'));
+----
+1000
+
+query I
+SELECT count(*) FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', '${dict}');
+----
+1
+
+endloop
+
+# a name that is no identifier is refused, not run as SQL
+statement error
+SELECT * FROM sap_idoc_decode_fields('recs; SELECT 42', 'test/fixtures/flight_dict.csv');
+----
+not a file path, a valid table/view name
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, 'dict_t; SELECT 42');
+----
+not a file path, a valid table/view name
