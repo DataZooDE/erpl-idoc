@@ -5,6 +5,7 @@
 // __erpl_idoc_source_sql and sap_idoc_validate's dispatch.
 
 #include "duckdb.hpp"
+#include "idoc_dict_source.hpp"
 
 #include <cstring>
 #include <string>
@@ -45,23 +46,15 @@ inline std::string SourceSql(const Value &src, bool records, bool filename) {
 	}
 	auto s = src.ToString();
 	auto q = SqlQuote(s);
-	if (EndsWithCI(s, ".csv") || EndsWithCI(s, ".csv.gz") || EndsWithCI(s, ".tsv")) {
-		return "SELECT * FROM read_csv_auto(" + q + ")";
-	}
-	if (EndsWithCI(s, ".parquet")) {
-		return "SELECT * FROM read_parquet(" + q + ")";
-	}
-	if (EndsWithCI(s, ".json")) {
-		return "SELECT * FROM read_json_auto(" + q + ")";
-	}
-	if (records && (s.find('/') != std::string::npos || s.find('*') != std::string::npos || EndsWithCI(s, ".idoc") ||
-	                EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat"))) {
+	// an IDoc file (records only) before the shared rule for everything else
+	const bool table_file = EndsWithCI(s, ".csv") || EndsWithCI(s, ".csv.gz") || EndsWithCI(s, ".tsv") ||
+	                        EndsWithCI(s, ".parquet") || EndsWithCI(s, ".json");
+	if (records && !table_file &&
+	    (s.find('/') != std::string::npos || s.find('\\') != std::string::npos || s.find('*') != std::string::npos ||
+	     EndsWithCI(s, ".idoc") || EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat"))) {
 		return "SELECT * FROM sap_idoc_read_raw(" + q + raw_opts;
 	}
-	if (s.find('/') != std::string::npos) {
-		return "SELECT * FROM read_csv_auto(" + q + ")";
-	}
-	return "SELECT * FROM " + s;
+	return "SELECT * FROM " + DictSource(s);
 }
 
 
