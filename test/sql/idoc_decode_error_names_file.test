@@ -1,0 +1,21 @@
+# name: test/sql/idoc_decode_error_names_file.test
+# description: a code-page error while reading many files names the file and the record (crew
+#              review of v2026.12.09); before, it said only "IDoc text is not valid UTF-8"
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement error
+SELECT segnam, sdata FROM sap_idoc_read(['test/fixtures/flight.idoc', 'test/fixtures/flight_latin1.idoc']);
+----
+<REGEX>:.*flight_latin1\.idoc: record #[0-9]+: IDoc text is not valid UTF-8.*
+
+statement error
+SELECT * FROM sap_idoc_read_segment(['test/fixtures/flight.idoc', 'test/fixtures/flight_latin1.idoc'], 'E1BPSBONEW', 'test/fixtures/flight_dict.csv');
+----
+<REGEX>:.*flight_latin1\.idoc: record #[0-9]+: .*not valid UTF-8.*
+
+statement error
+SELECT * FROM sap_idoc_read_fields(['test/fixtures/flight.idoc', 'test/fixtures/flight_latin1.idoc'], 'test/fixtures/flight_dict.csv');
+----
+<REGEX>:.*flight_latin1\.idoc: record #[0-9]+: .*not valid UTF-8.*
