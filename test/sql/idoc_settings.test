@@ -1,0 +1,58 @@
+# name: test/sql/idoc_settings.test
+# description: the size settings take sizes as DuckDB's memory_limit does ('32MB', '256MiB', bytes)
+#              (design review of the release candidate)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+query TT
+SELECT current_setting('erpl_idoc_split_size'), current_setting('erpl_idoc_copy_sort_memory');
+----
+32MiB	256MiB
+
+statement ok
+SET erpl_idoc_split_size = '1MB';
+
+statement ok
+SET erpl_idoc_split_size = '64 KiB';
+
+statement ok
+SET erpl_idoc_split_size = 16384;
+
+query I
+SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+----
+3
+
+# 0 turns splitting off
+statement ok
+SET erpl_idoc_split_size = '0';
+
+query I
+SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+----
+3
+
+statement ok
+SET erpl_idoc_split_size = '12 parsecs';
+
+statement error
+SELECT count(*) FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+----
+erpl_idoc_split_size
+
+statement ok
+RESET erpl_idoc_split_size;
+
+statement ok
+SET erpl_idoc_copy_sort_memory = '2GB';
+
+statement ok
+COPY (SELECT 'a.idoc' AS file, raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc'))
+  TO '__TEST_DIR__/s' (FORMAT sap_idoc, file_column 'file');
+
+# the old names are gone (they were never released)
+statement error
+SET erpl_idoc_split_bytes = 0;
+----
+erpl_idoc_split_bytes

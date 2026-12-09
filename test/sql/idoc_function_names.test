@@ -1,0 +1,19 @@
+# name: test/sql/idoc_function_names.test
+# description: the extension's public names start with sap_idoc_; everything else is internal
+#              (__erpl_idoc_*) and says so in its description (design review of the release candidate)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+query T
+SELECT string_agg(DISTINCT function_name, ', ' ORDER BY function_name) FROM duckdb_functions()
+WHERE function_name ILIKE '%idoc%' AND function_name NOT LIKE 'sap\_idoc\_%' ESCAPE '\'
+  AND function_name NOT LIKE '\_\_erpl\_idoc\_%' ESCAPE '\';
+----
+NULL
+
+query T
+SELECT string_agg(DISTINCT function_name, ', ' ORDER BY function_name) FROM duckdb_functions()
+WHERE function_name LIKE '\_\_erpl\_idoc\_%' ESCAPE '\' AND NOT starts_with(coalesce(description, ''), 'Internal to ');
+----
+NULL

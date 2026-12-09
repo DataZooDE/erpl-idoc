@@ -27,7 +27,7 @@ THREADS = int(os.environ.get("BENCH_THREADS", 16))
 # DuckDB's buffer pool caches up to 80% of RAM by default: without a limit, peak RSS measures cache,
 # not need. With it, a step passes its 2 GB memory budget only if it really runs in that much.
 MEMORY_LIMIT = os.environ.get("BENCH_MEMORY_LIMIT", "1536MB")
-# extra SQL run before every step, e.g. BENCH_EXTRA_SQL="SET erpl_idoc_split_bytes=0;" to compare
+# extra SQL run before every step, e.g. BENCH_EXTRA_SQL="SET erpl_idoc_split_size=0;" to compare
 EXTRA_SQL = os.environ.get("BENCH_EXTRA_SQL", "")
 
 

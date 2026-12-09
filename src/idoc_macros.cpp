@@ -130,7 +130,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{nullptr, nullptr}},
      "WITH RECURSIVE s AS (SELECT segnam, coalesce(parseg, '') AS parseg, CAST(hlevel AS INTEGER) AS hlevel, "
      "                            CAST(occmin AS BIGINT) AS occmin, CAST(occmax AS BIGINT) AS occmax "
-     "                     FROM query(erpl_idoc_source_sql(src, false))), "
+     "                     FROM query(__erpl_idoc_source_sql(src, false))), "
      "     names AS (SELECT DISTINCT segnam, hlevel FROM s), "
      "     walk(start, cur, depth) AS ( "
      "       SELECT segnam, parseg, 1 FROM s WHERE parseg <> '' "
@@ -173,9 +173,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "                                  || ' is given to ' || count(*) OVER (PARTITION BY document_key, ord) "
      "                                  || ' segments; ord must be unique within a document') "
      "                       ELSE row_number() OVER (PARTITION BY document_key ORDER BY ord) END AS __segnum "
-     "           FROM query(erpl_idoc_source_sql(rel, false))), "
+     "           FROM query(__erpl_idoc_source_sql(rel, false))), "
      "     st AS (SELECT DISTINCT segnam AS __seg, coalesce(parseg, '') AS __parseg, "
-     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(erpl_idoc_source_sql(structure, false))), "
+     "                   CAST(hlevel AS INTEGER) AS __hlevel FROM query(__erpl_idoc_source_sql(structure, false))), "
      "     j AS (SELECT k.*, st.__parseg, st.__hlevel FROM k LEFT JOIN st ON st.__seg = k.__segnam), "
      // the nearest earlier segment of the parent's type: one ASOF LEFT JOIN over all segments,
      // O(n log n) -- pairing every child with every earlier parent was quadratic in a large document,
@@ -194,7 +194,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "         ON p.__pdk = j.__dk AND p.__pseg = j.__parseg AND p.__psg < j.__segnum) "
 "SELECT s0.*, nums.__n_segnum AS segnum, nums.__n_psgnum AS psgnum, nums.__n_hlevel AS hlevel "
      "FROM (SELECT * EXCLUDE (segnum, psgnum, hlevel) "
-     "      FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
+     "      FROM (SELECT * FROM query(__erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
      "            SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)) s0 "
      "JOIN nums ON nums.__dk = s0.document_key AND nums.__ord = s0.ord"},
     // #39: decode a table of records (sap_idoc_read_raw shape) by name.
@@ -202,7 +202,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_decode_fields",
      {"rel", "dict", nullptr},
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     "SELECT * FROM sap_idoc_decode_records((SELECT * FROM query(erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
+     "SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM query(__erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
     // #40: check IDoc records (a file, or a table with the shape of sap_idoc_read_raw)
     // against the segment structure and the dictionary. One row per problem; empty = sound.
     // A mandatory child is checked under every instance of its parent (or once per document
@@ -248,12 +248,23 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "sap_idoc_sap_records",
      {"idoc_filter", nullptr},
      {{"batch_size", "100"}, {nullptr, nullptr}},
-     "WITH c AS (SELECT docnum, mandt FROM sap_idoc_sap_control(idoc_filter)), "
+     "WITH c AS (SELECT * FROM sap_idoc_sap_control(idoc_filter)), "
      "     r AS (SELECT wa FROM __erpl_idoc_sap_edid4((SELECT docnum FROM c ORDER BY docnum), batch_size)), "
      "     seg AS ( "
      "  SELECT substr(wa, 1, 16) AS docnum, substr(wa, 17, 6) AS segnum, trim(substr(wa, 23, 30)) AS segnam, "
      "         substr(wa, 53, 6) AS psgnum, substr(wa, 59, 2) AS hlevel, substr(wa, 61) AS sdata "
      "  FROM r) "
+     // the control record, from EDIDC: the IDoc is then whole, as sap_idoc_validate and a resend
+     // with sap_idoc_send_records need it
+     "SELECT CAST(c.docnum AS BIGINT) AS document_key, 0 AS record_index, 'C' AS record_type, "
+     "       sap_idoc_encode_control({tabnam: 'EDI_DC40', mandt: c.mandt, docnum: c.docnum, status: c.status, "
+     "         direct: c.direct, idoctyp: c.idoctyp, cimtyp: c.cimtyp, mestyp: c.mestyp, sndpor: c.sndpor, "
+     "         sndprt: c.sndprt, sndprn: c.sndprn, rcvpor: c.rcvpor, rcvprt: c.rcvprt, rcvprn: c.rcvprn, "
+     "         credat: c.credat, cretim: c.cretim, arckey: c.arckey}) AS raw_record, "
+     "       c.docnum, NULL::VARCHAR AS segnam, NULL::VARCHAR AS segnum, NULL::VARCHAR AS psgnum, "
+     "       NULL::VARCHAR AS hlevel, NULL::VARCHAR AS sdata "
+     "FROM c "
+     "UNION ALL "
      "SELECT CAST(seg.docnum AS BIGINT) AS document_key, CAST(seg.segnum AS INTEGER) AS record_index, "
      "       'D' AS record_type, "
      "       sap_idoc_encode_data_record(seg.segnam, c.mandt, CAST(seg.docnum AS BIGINT), CAST(seg.segnum AS BIGINT), "
@@ -273,7 +284,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "  SELECT *, "
      "         CASE WHEN record_type IN ('C', 'control') THEN sap_idoc_control_fields(raw_record, encoding) END AS __c, "
      "         CASE WHEN record_type IN ('D', 'data') THEN sap_idoc_data_fields(raw_record, encoding) END AS __d "
-     "  FROM (SELECT * FROM query(erpl_idoc_source_sql(rel, true)) UNION ALL BY NAME SELECT NULL::VARCHAR AS tid WHERE false)), "
+     "  FROM (SELECT * FROM query(__erpl_idoc_source_sql(rel, true)) UNION ALL BY NAME SELECT NULL::VARCHAR AS tid WHERE false)), "
      "cdoc AS (SELECT document_key AS __k, any_value(__c.docnum) AS __docnum FROM recs "
      "         WHERE __c IS NOT NULL GROUP BY document_key), "
      "docs AS ( "
@@ -317,7 +328,7 @@ FunctionDescription MacroDoc(string description, vector<string> examples) {
 
 } // namespace
 
-// erpl_idoc_source_sql(src [, records [, filename]]): the SQL that reads a relation argument of
+// __erpl_idoc_source_sql(src [, records [, filename]]): the SQL that reads a relation argument of
 // the erpl_idoc macros. A file goes to its reader by extension; with records an IDoc file, a glob
 // or a LIST of them goes to sap_idoc_read_raw (with filename, its filename column too, #58);
 // anything else is a table or view name. C++ rather than a macro: a macro binds every CASE branch,
@@ -346,17 +357,17 @@ void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 void RegisterIdocMacros(ExtensionLoader &loader) {
 	RegisterDocScalarFunctionSet(
-	    loader, "erpl_idoc_source_sql",
-	    {ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY}, LogicalType::VARCHAR, SourceSqlFun),
-	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN}, LogicalType::VARCHAR,
+	    loader, "__erpl_idoc_source_sql",
+	    {ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY}, LogicalType::VARCHAR, SourceSqlFun),
+	     ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN}, LogicalType::VARCHAR,
 	                    SourceSqlFun),
-	     ScalarFunction("erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN, LogicalType::BOOLEAN},
+	     ScalarFunction("__erpl_idoc_source_sql", {LogicalType::ANY, LogicalType::BOOLEAN, LogicalType::BOOLEAN},
 	                    LogicalType::VARCHAR, SourceSqlFun)},
-	    "The SQL that reads a relation argument of the erpl_idoc macros: a file goes to its reader by "
+	    "Internal to the erpl_idoc macros; may change without notice. The SQL that reads a relation "
+	    "argument: a file goes to its reader by "
 	    "extension (with records an IDoc file, a glob or a LIST of them goes to sap_idoc_read_raw, with "
-	    "filename its filename column too), anything else is taken as a table or view name. Used "
-	    "internally; exposed so the resolution can be inspected.",
-	    {"SELECT erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"}, {"src", "records", "filename"});
+	    "filename its filename column too), anything else is taken as a table or view name.",
+	    {"SELECT __erpl_idoc_source_sql('dir.v2/flight.structure.parquet')"}, {"src", "records", "filename"});
 
 	// Descriptions restate the header comment above, which is where the two-macro
 	// split is explained.
@@ -408,7 +419,8 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Read the status history of IDocs from SAP (EDIDS) over erpl_rfc, for one sap_idoc_sap_filter: one row "
 	    "per status record with statxt and stapa1..4 as stored, and 'message' with the variables filled in "
 	    "(&1..&4 and positional &). Requires erpl_rfc.",
-	    "Read IDoc data records from SAP (EDID4) over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects, "
+	    "Read IDocs from SAP over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects: per IDoc its control "
+	    "record (record_index 0, from EDIDC) and its data records (EDID4), read "
 	    "batch_size IDocs per call (default 100), in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
 	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
 	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "

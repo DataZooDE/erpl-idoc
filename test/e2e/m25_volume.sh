@@ -109,7 +109,10 @@ SELECT count(*) FROM (
   EXCEPT ALL SELECT '$RUN-' || k FROM range(1, $N + 1) t(k));
 SQL
 )
-e2e_assert_eq "sap_idoc_sap_records: $((2 * N)) records, passengers decode back exactly" "$(printf '%s\n0' $((2 * N)))" "$OUT"
+e2e_assert_eq "sap_idoc_sap_records: $((3 * N)) records (a control record each), passengers decode back exactly" "$(printf '%s\n0' $((3 * N)))" "$OUT"
+# what SAP stored is a whole IDoc again: it validates like a file
+OUT=$(echo "SELECT count(*) FROM sap_idoc_validate('back', '$S', '$D');" | sql)
+e2e_assert_eq "sap_idoc_validate on what sap_idoc_sap_records returns: no findings" "0" "$OUT"
 check_peak "sap_idoc_sap_records of $N IDocs"
 OUT=$(sql <<SQL
 CREATE TABLE back7 AS SELECT * FROM sap_idoc_sap_records($RANGE, batch_size := 7);

@@ -5,6 +5,7 @@
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
 
 #include "idoc_functions.hpp"
 #include "idoc_format.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb_compat.hpp"
 #include "idoc_multifile.hpp"
 
+#include <type_traits>
 #include <unordered_map>
 
 namespace duckdb {
@@ -35,9 +37,12 @@ using erpl_idoc::Framing;
 
 struct IdocWriteBindData : public TableFunctionData {
 	// one file per group (#69): file_column names each record's file inside the target directory,
-	// order_column (optional; one or more integer columns) orders the records within a file;
+	// record_order (optional; one or more integer columns) orders the records within a file;
 	// otherwise they keep arrival order
 	bool grouped = false;
+	// what to do with the files already in the target directory, as DuckDB does for a COPY into a
+	// directory (PARTITION_BY): refuse unless OVERWRITE, OVERWRITE_OR_IGNORE or APPEND
+	enum class Existing { REFUSE, OVERWRITE, OVERWRITE_OR_IGNORE, APPEND } existing = Existing::REFUSE;
 	idx_t record_col = 0;
 	idx_t file_col = 0;
 	vector<idx_t> order_cols;
@@ -118,7 +123,11 @@ struct IdocWriteGlobalState : public GlobalFunctionData {
 	// written in Finalize from an index of the bucket (no records in memory), no sort of the input
 	static constexpr idx_t BUCKETS = 256;
 	string spool_dir;                     // this COPY's own spool directory, created by it
-	idx_t sort_bytes = idx_t(256) << 20;  // erpl_idoc_copy_sort_bytes
+	idx_t sort_bytes = idx_t(256) << 20;  // erpl_idoc_copy_sort_memory
+	// file names folded to lower case -> as given: "A.idoc" and "a.idoc" are one file on Windows
+	// and macOS
+	std::unordered_map<std::string, std::string> names_folded;
+	std::string last_name;
 	vector<std::pair<string, string>> staged; // (temporary file, target), renamed when all are written
 	vector<std::string> spool_buf;
 	vector<unique_ptr<FileHandle>> spool_file;
@@ -154,6 +163,126 @@ static string ParseSingleStringOption(const vector<Value> &values, const string 
 	return values[0].GetValue<string>();
 }
 
+// Options DuckDB's binder consumes before a copy function sees them, read from the statement's text:
+// OVERWRITE, OVERWRITE_OR_IGNORE and APPEND, and on DuckDB 2.0 ORDER_BY (DuckDB then sorts the input
+// by it itself). Anything that cannot be read that way (a prepared statement, say) falls back to
+// refusing a directory with files in it, the safe default.
+struct StatementCopyOptions {
+	IdocWriteBindData::Existing existing = IdocWriteBindData::Existing::REFUSE;
+	vector<std::string> order_by;
+};
+
+static StatementCopyOptions ReadStatementCopyOptions(ClientContext &context) {
+	using Existing = IdocWriteBindData::Existing;
+	StatementCopyOptions result;
+	try {
+		auto statements = duckdb_compat::ParseStatements(context, context.GetCurrentQuery());
+		for (auto &stmt : statements) {
+			if (stmt->type != StatementType::COPY_STATEMENT) {
+				continue;
+			}
+			auto &info = *stmt->Cast<CopyStatement>().info;
+			// right after parsing, the format is still an option (FORMAT sap_idoc)
+			std::string format = duckdb_compat::Str(info.format);
+			for (auto &opt : info.parsed_options) {
+				if (StringUtil::CIEquals(duckdb_compat::Str(opt.first), "format") && opt.second) {
+					format = StringUtil::Replace(StringUtil::Replace(opt.second->ToString(), "'", ""), "\"", "");
+				}
+			}
+			if (info.is_from || !StringUtil::CIEquals(format, "sap_idoc")) {
+				continue;
+			}
+			// DuckDB 2.0's parser leaves the options as values
+			for (auto &opt : info.options) {
+				auto key = StringUtil::Lower(duckdb_compat::Str(opt.first));
+				if (key == "order_by") {
+					for (auto &v : opt.second) {
+						vector<Value> names = v.type().id() == LogicalTypeId::LIST ? ListValue::GetChildren(v)
+						                                                         : vector<Value> {v};
+						for (auto &n : names) {
+							if (!n.IsNull()) {
+								result.order_by.push_back(n.ToString());
+							}
+						}
+					}
+				} else if ((key == "overwrite" || key == "overwrite_or_ignore" || key == "append") &&
+				           result.existing == Existing::REFUSE) {
+					bool on = opt.second.empty() ||
+					          (!opt.second[0].IsNull() &&
+					           opt.second[0].DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>());
+					if (on) {
+						result.existing = key == "overwrite" ? Existing::OVERWRITE
+						                  : key == "append"  ? Existing::APPEND
+						                                     : Existing::OVERWRITE_OR_IGNORE;
+					}
+				}
+			}
+			for (auto &opt : info.parsed_options) {
+				auto key = StringUtil::Lower(duckdb_compat::Str(opt.first));
+				if (key == "order_by" && opt.second) {
+					// ord, (a, b) or row(a, b): the column names
+					auto text = opt.second->ToString();
+					for (auto *strip : {"main.row(", "row(", "(", ")", "\"", "'"}) {
+						text = StringUtil::Replace(text, strip, "");
+					}
+					for (auto &part : StringUtil::Split(text, ',')) {
+						auto name = part;
+						StringUtil::Trim(name);
+						if (!name.empty()) {
+							result.order_by.push_back(name);
+						}
+					}
+					continue;
+				}
+				if (key != "overwrite" && key != "overwrite_or_ignore" && key != "append") {
+					continue;
+				}
+				// a bare flag, or its value as written: false/0/off turn it off
+				bool on = true;
+				if (opt.second) {
+					auto text = StringUtil::Lower(opt.second->ToString());
+					StringUtil::Trim(text);
+					text = StringUtil::Replace(text, "'", "");
+					on = !(text == "false" || text == "0" || text == "off" || text == "null");
+				}
+				if (on && result.existing == Existing::REFUSE) {
+					result.existing = key == "overwrite" ? Existing::OVERWRITE
+					                  : key == "append"  ? Existing::APPEND
+					                                     : Existing::OVERWRITE_OR_IGNORE;
+				}
+			}
+			return result;
+		}
+	} catch (std::exception &) {
+	}
+	return result;
+}
+
+// Files of a grouped COPY's own making: its spool and its staged files (also a killed run's).
+static bool IsOwnWorkFile(const std::string &name) {
+	return StringUtil::StartsWith(name, ".erpl_idoc_spool_") || StringUtil::EndsWith(name, ".erpl_idoc.tmp");
+}
+
+// Every file under `dir`, recursively, except a grouped COPY's own work files.
+static vector<std::string> FilesUnder(FileSystem &fs, const std::string &dir) {
+	vector<std::string> files, dirs {dir};
+	for (idx_t i = 0; i < dirs.size(); i++) {
+		auto d = dirs[i];
+		fs.ListFiles(d, [&](const std::string &name, bool is_dir) {
+			if (IsOwnWorkFile(name)) {
+				return;
+			}
+			auto path = fs.JoinPath(d, name);
+			if (is_dir) {
+				dirs.push_back(path);
+			} else {
+				files.push_back(path);
+			}
+		});
+	}
+	return files;
+}
+
 static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFunctionBindInput &input,
                                               const duckdb_compat::CopyBindNames &names,
                                               const vector<LogicalType> &sql_types) {
@@ -170,22 +299,24 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 			result->validate = opt.second.empty() || opt.second[0].IsNull() || BooleanValue::Get(opt.second[0]);
 		} else if (StringUtil::CIEquals(key, "file_column")) {
 			file_column = ParseSingleStringOption(opt.second, key);
-		} else if (StringUtil::CIEquals(key, "order_column")) {
-			// one or more columns: order_column 'ord', order_column (document_key, record_index)
+		} else if (StringUtil::CIEquals(key, "record_order")) {
+			// one or more columns: record_order ord, record_order (document_key, record_index)
 			for (auto &v : opt.second) {
-				if (v.IsNull()) {
-					throw BinderException("COPY (FORMAT sap_idoc): order_column must name columns");
+				vector<Value> names;
+				if (v.type().id() == LogicalTypeId::LIST) {
+					names = ListValue::GetChildren(v);
+				} else {
+					names.push_back(v);
 				}
-				for (auto &part : StringUtil::Split(v.ToString(), ',')) {
-					auto name = part;
-					StringUtil::Trim(name);
-					if (!name.empty()) {
-						order_columns.push_back(name);
+				for (auto &n : names) {
+					if (n.IsNull() || n.ToString().empty()) {
+						throw BinderException("COPY (FORMAT sap_idoc): record_order must name columns");
 					}
+					order_columns.push_back(n.ToString());
 				}
 			}
 			if (order_columns.empty()) {
-				throw BinderException("COPY (FORMAT sap_idoc): order_column must name columns");
+				throw BinderException("COPY (FORMAT sap_idoc): record_order must name columns");
 			}
 		} else {
 			throw BinderException("COPY (FORMAT sap_idoc): unrecognized option \"%s\"", key);
@@ -194,9 +325,15 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 	auto is_record_type = [](const LogicalType &t) {
 		return t.id() == LogicalTypeId::BLOB || t.id() == LogicalTypeId::VARCHAR;
 	};
+	auto statement_options = ReadStatementCopyOptions(context);
+	if (!file_column.empty() && !statement_options.order_by.empty()) {
+		// DuckDB 2.0's own ORDER_BY sorts the whole input and writes into data_<n> subfolders
+		throw BinderException("COPY (FORMAT sap_idoc, file_column ...) orders the records of a file with "
+		                      "record_order (a, b), not ORDER_BY");
+	}
 	if (file_column.empty()) {
 		if (!order_columns.empty()) {
-			throw BinderException("COPY (FORMAT sap_idoc): order_column needs file_column");
+			throw BinderException("COPY (FORMAT sap_idoc): record_order needs file_column");
 		}
 		if (sql_types.size() != 1 || !is_record_type(sql_types[0])) {
 			throw BinderException(
@@ -218,9 +355,9 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 			throw BinderException("COPY (FORMAT sap_idoc): file_column \"%s\" must be VARCHAR", file_column);
 		}
 		for (auto &oc : order_columns) {
-			auto i = find(oc, "order_column");
+			auto i = find(oc, "record_order");
 			if (!sql_types[i].IsIntegral()) {
-				throw BinderException("COPY (FORMAT sap_idoc): order_column \"%s\" must be an integer", oc);
+				throw BinderException("COPY (FORMAT sap_idoc): record_order column \"%s\" must be an integer", oc);
 			}
 			result->order_cols.push_back(i);
 		}
@@ -237,9 +374,12 @@ static unique_ptr<FunctionData> IdocWriteBind(ClientContext &context, CopyFuncti
 			}
 		}
 		if (records != 1) {
-			throw BinderException("COPY (FORMAT sap_idoc, file_column ...) expects, besides the file and order "
+			throw BinderException("COPY (FORMAT sap_idoc, file_column ...) expects, besides the file and record_order "
 			                      "columns, one BLOB or VARCHAR column of raw records");
 		}
+	}
+	if (result->grouped) {
+		result->existing = statement_options.existing;
 	}
 	if (!result->segment_lengths.empty() && result->framing == Framing::FIXED) {
 		throw BinderException("COPY (FORMAT sap_idoc): records cut to their segment (dict) need line framing; "
@@ -255,9 +395,23 @@ static unique_ptr<GlobalFunctionData> IdocWriteInitGlobal(ClientContext &context
 	auto result = make_uniq<IdocWriteGlobalState>(fs);
 	result->target_path = file_path;
 	if (bind_data.Cast<IdocWriteBindData>().grouped) {
-		// the target is a directory; the spool lives inside it and is gone after the COPY
+		auto &bind = bind_data.Cast<IdocWriteBindData>();
+		// the target is a directory; the spool lives inside it and is gone after the COPY. Files are
+		// renamed into place, which object stores cannot do.
+		if (FileSystem::IsRemoteFile(file_path)) {
+			throw IOException("COPY (FORMAT sap_idoc, file_column ...) writes into a local directory, not \"%s\"",
+			                  file_path);
+		}
+		if (fs.FileExists(file_path)) {
+			throw IOException("COPY (FORMAT sap_idoc, file_column ...): \"%s\" is a file, not a directory", file_path);
+		}
 		if (!fs.DirectoryExists(file_path)) {
 			fs.CreateDirectory(file_path);
+		} else if (bind.existing == IdocWriteBindData::Existing::REFUSE && !FilesUnder(fs, file_path).empty()) {
+			// DuckDB's words for a COPY into a directory
+			throw IOException("Directory \"%s\" is not empty! Enable OVERWRITE option to overwrite files (or "
+			                  "OVERWRITE_OR_IGNORE to replace files of the same name only, APPEND to add files)",
+			                  file_path);
 		}
 		// a name of its own, so COPYs into the same directory never share (or remove) a spool;
 		// spool_dir is set only once this COPY has created it
@@ -268,11 +422,7 @@ static unique_ptr<GlobalFunctionData> IdocWriteInitGlobal(ClientContext &context
 		} while (fs.DirectoryExists(spool));
 		fs.CreateDirectory(spool);
 		result->spool_dir = spool;
-		Value sort_bytes;
-		idoc_detail::Setting(context, "erpl_idoc_copy_sort_bytes", sort_bytes, 0);
-		if (!sort_bytes.IsNull()) {
-			result->sort_bytes = static_cast<idx_t>(MaxValue<int64_t>(sort_bytes.GetValue<int64_t>(), 1));
-		}
+		result->sort_bytes = MaxValue<idx_t>(IdocSizeSetting(context, "erpl_idoc_copy_sort_memory"), 1);
 		result->spool_buf.resize(IdocWriteGlobalState::BUCKETS);
 		result->spool_file.resize(IdocWriteGlobalState::BUCKETS);
 		return std::move(result);
@@ -456,7 +606,19 @@ static void IdocWriteSink(ExecutionContext &context, FunctionData &bind_data, Gl
 				                            (unsigned long long)record_no);
 			}
 			auto name = files[fi].GetString();
-			CheckFileName(name);
+			if (name != state.last_name) {
+				CheckFileName(name);
+				auto folded = StringUtil::Lower(name);
+				auto it = state.names_folded.find(folded);
+				if (it == state.names_folded.end()) {
+					state.names_folded.emplace(folded, name);
+				} else if (it->second != name) {
+					throw InvalidInputException("COPY (FORMAT sap_idoc): file_column gives \"%s\" and \"%s\", which "
+					                            "differ only in case -- one file on Windows and macOS",
+					                            it->second, name);
+				}
+				state.last_name = name;
+			}
 			rec.clear();
 			AppendRecord(bind, term_len, records[ri], record_no, rec);
 			// entry: name length, name, the order keys, arrival, record length, record
@@ -608,7 +770,7 @@ struct GroupFilesOut {
 			Close();
 			current.assign(name, name_len);
 			auto target = state.fs.JoinPath(state.target_path, current);
-			auto tmp = target + ".erpl_idoc.tmp";
+			auto tmp = state.fs.JoinPath(state.target_path, "." + current + ".erpl_idoc.tmp");
 			state.staged.emplace_back(tmp, target);
 			out = state.fs.OpenFile(tmp, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
 		}
@@ -685,7 +847,7 @@ static bool EntryLess(const SpoolEntry &x, const SpoolEntry &y) {
 // Grouped mode, at the end, one bucket at a time: a bucket of up to sort_bytes is sorted in
 // memory and written; a larger one (a skewed group: one file for everything) is cut into sorted runs
 // of that size on disk, which are merged while the files are written. Memory stays near
-// sort_bytes (erpl_idoc_copy_sort_bytes, 256 MB) whatever the input. Every file goes to a temporary name and is renamed into place
+// sort_bytes (erpl_idoc_copy_sort_memory, 256 MB) whatever the input. Every file goes to a temporary name and is renamed into place
 // only when all are written, so a COPY that fails publishes nothing; a published file replaces one
 // of the same name.
 
@@ -723,6 +885,8 @@ static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &
 			continue;
 		}
 		// runs: read about GROUP_SORT_BYTES of whole entries, sort, write
+		// at most 256 runs, so the merge never holds more files open, however small the setting
+		const idx_t run_bytes = MaxValue<idx_t>(state.sort_bytes, size / 256 + 1);
 		vector<std::string> runs;
 		{
 			auto h = state.fs.OpenFile(bucket, FileFlags::FILE_FLAGS_READ);
@@ -731,7 +895,7 @@ static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &
 			std::string chunk, run;
 			while (in.pos < in.size) {
 				chunk.clear();
-				while (chunk.size() < state.sort_bytes && ReadEntry(in, nkeys, e)) {
+				while (chunk.size() < run_bytes && ReadEntry(in, nkeys, e)) {
 					AppendEntry(chunk, e.name.data(), static_cast<uint32_t>(e.name.size()), e.keys.data(), nkeys,
 					            e.arrival, e.rec.data(), static_cast<uint32_t>(e.rec.size()));
 				}
@@ -797,6 +961,17 @@ static void FinalizeGroups(const IdocWriteBindData &bind, IdocWriteGlobalState &
 			                  "nothing was written",
 			                  st.second);
 		}
+		if (bind.existing == IdocWriteBindData::Existing::APPEND && state.fs.FileExists(st.second)) {
+			throw IOException("COPY (FORMAT sap_idoc): \"%s\" exists, and APPEND never replaces a file; nothing "
+			                  "was written",
+			                  st.second);
+		}
+	}
+	if (bind.existing == IdocWriteBindData::Existing::OVERWRITE) {
+		// the directory is to hold what this COPY wrote, as with DuckDB's OVERWRITE
+		for (auto &f : FilesUnder(state.fs, state.target_path)) {
+			state.fs.RemoveFile(f);
+		}
 	}
 	for (auto &st : state.staged) {
 		if (state.fs.FileExists(st.second)) {
@@ -831,8 +1006,26 @@ static void IdocWriteFinalize(ClientContext &context, FunctionData &bind_data, G
 	}
 }
 
+// The options COPY (FORMAT sap_idoc) takes. record_order is a column list: DuckDB 2.0 then keeps a bare
+// column name as text; DuckDB 1.5 refuses a list for a typed option, so there it is ANY. (DuckDB 2.0's
+// own ORDER_BY sorts the input and writes data_<n> subfolders -- not what a grouped COPY wants.) The
+// options map is keyed by Identifier on 2.0 and by string on 1.5 -- the shape tells them apart.
+static void IdocCopyOptions(ClientContext &, CopyOptionsInput &input) {
+	using Key = typename std::decay<decltype(input.options)>::type::key_type;
+	const bool identifiers = !std::is_same<Key, std::string>::value;
+	auto set = [&](const char *name, const LogicalType &type) {
+		input.options[Key(name)] = CopyOption(type, CopyOptionMode::WRITE_ONLY);
+	};
+	set("framing", LogicalType::VARCHAR);
+	set("dict", LogicalType::VARCHAR);
+	set("validate", LogicalType::BOOLEAN);
+	set("file_column", LogicalType::VARCHAR);
+	set("record_order", identifiers ? LogicalType::LIST(LogicalType::VARCHAR) : LogicalType::ANY);
+}
+
 void RegisterIdocCopyFunction(ExtensionLoader &loader) {
 	CopyFunction info("sap_idoc");
+	info.copy_options = IdocCopyOptions;
 	info.copy_to_bind = IdocWriteBind;
 	info.copy_to_initialize_global = IdocWriteInitGlobal;
 	info.copy_to_initialize_local = IdocWriteInitLocal;

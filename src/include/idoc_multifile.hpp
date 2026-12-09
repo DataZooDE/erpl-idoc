@@ -14,6 +14,7 @@
 #include "idoc_slice.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <memory>
 #include <string>
@@ -156,7 +157,7 @@ inline vector<column_t> IdocProjection(const TableFunctionInitInput &input, idx_
 	return ids;
 }
 
-// The setting erpl_idoc_split_bytes: a file of at least twice this size is read by several threads
+// The setting erpl_idoc_split_size: a file of at least twice this size is read by several threads
 // in ranges of about this size (0 = never split). The key is a string before DuckDB 2.0, an
 // Identifier after.
 namespace idoc_detail {
@@ -171,10 +172,47 @@ auto Setting(C &context, const std::string &key, Value &v, long)
 }
 } // namespace idoc_detail
 
-inline uint64_t IdocSplitBytes(ClientContext &context) {
+// A size as DuckDB's memory_limit takes it: bytes, or a number with kB/MB/GB/TB (powers of 1000) or
+// KiB/MiB/GiB/TiB (powers of 1024); '0' is zero.
+inline uint64_t IdocParseSize(const std::string &setting, const std::string &text) {
+	std::string t = StringUtil::Lower(text);
+	StringUtil::Trim(t);
+	size_t i = 0;
+	while (i < t.size() && (std::isdigit(static_cast<unsigned char>(t[i])) || t[i] == '.')) {
+		i++;
+	}
+	std::string num = t.substr(0, i), unit = t.substr(i);
+	StringUtil::Trim(unit);
+	double n = 0;
+	bool ok = !num.empty() && num.find_first_not_of("0123456789.") == std::string::npos &&
+	          std::count(num.begin(), num.end(), '.') <= 1;
+	if (ok) {
+		n = std::stod(num);
+	}
+	static const std::pair<const char *, double> units[] = {
+	    {"", 1},     {"b", 1},          {"byte", 1},       {"bytes", 1},       {"kb", 1e3},      {"mb", 1e6},
+	    {"gb", 1e9}, {"tb", 1e12},      {"kib", 1024.0},   {"mib", 1048576.0}, {"gib", 1073741824.0},
+	    {"tib", 1099511627776.0}};
+	double mult = -1;
+	for (auto &u : units) {
+		if (unit == u.first) {
+			mult = u.second;
+		}
+	}
+	if (!ok || mult < 0) {
+		throw InvalidInputException("%s: '%s' is not a size; give e.g. '32MiB', '1GB' or bytes", setting, text);
+	}
+	return static_cast<uint64_t>(n * mult);
+}
+
+inline uint64_t IdocSizeSetting(ClientContext &context, const std::string &setting) {
 	Value v;
-	idoc_detail::Setting(context, "erpl_idoc_split_bytes", v, 0);
-	return v.IsNull() ? 0 : static_cast<uint64_t>(std::max<int64_t>(v.GetValue<int64_t>(), 0));
+	idoc_detail::Setting(context, setting, v, 0);
+	return v.IsNull() ? 0 : IdocParseSize(setting, v.ToString());
+}
+
+inline uint64_t IdocSplitBytes(ClientContext &context) {
+	return IdocSizeSetting(context, "erpl_idoc_split_size");
 }
 
 // The setting erpl_idoc_split_threads: at most this many threads read the ranges of split files

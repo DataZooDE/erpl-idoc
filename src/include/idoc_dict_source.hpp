@@ -43,15 +43,17 @@ inline bool DictIsSafeIdentifier(const std::string &s) {
 	return true;
 }
 
-// Turn a dictionary source into a SQL FROM expression. File paths become
-// quoted-literal reader calls (injection-safe); a bare name must be a safe
-// identifier; a relation expression (contains '(') is treated as trusted SQL.
+// Turn a dictionary (or any table-shaped) source into a SQL FROM expression -- the one rule every
+// erpl_idoc function follows: a file by its extension, in any case (.csv, .csv.gz, .tsv, .parquet,
+// .json); a relation expression (contains '(') as trusted SQL; another path (with / or \) as CSV;
+// else a table or view name, which must be an identifier. File paths become quoted-literal reader
+// calls (injection-safe).
 inline std::string DictSource(const std::string &dict) {
 	auto ends_with = [&](const char *suf) {
 		std::string s(suf);
-		return dict.size() >= s.size() && dict.compare(dict.size() - s.size(), s.size(), s) == 0;
+		return dict.size() >= s.size() && StringUtil::CIEquals(dict.substr(dict.size() - s.size()), s);
 	};
-	if (ends_with(".csv")) {
+	if (ends_with(".csv") || ends_with(".csv.gz") || ends_with(".tsv")) {
 		return "read_csv_auto('" + DictSqlEscape(dict) + "')";
 	}
 	if (ends_with(".parquet")) {

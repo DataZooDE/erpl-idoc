@@ -157,7 +157,6 @@ the same way as a file:
 |---|---|
 | `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table or file shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
 | `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike |
-| `sap_idoc_decode_records((subquery), dict [, encoding])` | what `sap_idoc_decode_fields` returns, for records given as a subquery instead of a table name |
 | `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
 
 Parameters of the flat-file readers:
@@ -170,10 +169,12 @@ Parameters of the flat-file readers:
 
 Each flat-file reader takes a path, a glob, or a `LIST` of paths, and reads in parallel in
 constant memory: a glob or list one thread per file, and a large file (from twice
-`erpl_idoc_split_bytes`, 32 MB, on) several threads at once, in ranges cut where an IDoc starts.
+`erpl_idoc_split_size`, `'32MiB'`, on) several threads at once, in ranges cut where an IDoc starts.
 The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
 keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
-**within each file**, so across files join on `(filename, document_key)`:
+**within each file**, so across files join on `(filename, document_key)`. The readers return SAP's
+`segnum`, `psgnum` and `hlevel` as the text the file holds (`'000002'`); `sap_idoc_validate` and
+`sap_idoc_number` return them as integers:
 
 ```sql
 SELECT regexp_extract(c.filename, '[^/]+$') AS file, c.document_key, c.idoctyp, s.passname
@@ -233,21 +234,29 @@ writing them. A NULL record is always an error, never skipped, and so is a line 
 record written with `framing 'lf'` or `'crlf'`: it would split the record.
 
 One file per group -- per store and day, per partner -- comes from a single COPY: `file_column`
-names each record's file inside the target directory, `order_column` (optional; one or more integer
+names each record's file inside the target directory, `record_order` (optional; one or more integer
 columns) orders the records within a file. `record_index` restarts in every IDoc, so a file that
 holds several IDocs is ordered by `(document_key, record_index)`:
 
 ```text
 COPY (SELECT store || '_' || day || '.idoc' AS file, document_key, record_index, raw_record FROM outbound)
-  TO 'out' (FORMAT sap_idoc, file_column 'file', order_column (document_key, record_index))
+  TO 'out' (FORMAT sap_idoc, file_column 'file', record_order (document_key, record_index))
 ```
 
+The target directory is treated as DuckDB treats it for a Parquet or JSON COPY with `PARTITION_BY`:
+a directory with files in it is refused, unless `OVERWRITE` (it then holds only what this COPY
+wrote), `OVERWRITE_OR_IGNORE` (other files stay, a file of the same name is replaced) or `APPEND`
+(other files stay, an existing name is an error). For a port folder that already holds files, that
+is `OVERWRITE_OR_IGNORE` or `APPEND`. File names must be plain names, and two that differ only in
+case are refused (one file on Windows and macOS). The target must be a local directory.
+
 The input needs no sort: the records are spooled by file and the files are written at the end,
-sorted in `erpl_idoc_copy_sort_bytes` (256 MB) of memory at a time; a larger group is sorted in
-runs on disk. Without `order_column` a file's records keep the order they arrive in, which is file
-order when they come from a reader. Every file is written under a temporary name and renamed into
-place once all are written: a COPY that fails publishes none, and a file of the same name is
-replaced.
+sorted in `erpl_idoc_copy_sort_memory` (`'256MiB'`) of memory at a time; a larger group is sorted in
+runs on disk. Without `record_order` a file's records keep the order they arrive in, which is file
+order when they come from a reader. Each file is written under a hidden temporary name
+(`.<name>.erpl_idoc.tmp`) and renamed into place only when all are written, so a COPY that fails
+while writing publishes nothing. The renames themselves are one at a time: a failure there (a disk
+error, a locked file) can leave some files published.
 
 DuckDB's `PARTITION_BY` writes the same bytes into Hive folders (`out/store=S001/data_0.idoc`), but
 needs the records sorted first.
@@ -258,7 +267,7 @@ into the port folder.
 
 | Function | Produces |
 |---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank, text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
+| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank (it reads back as that text), text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
 | `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`. Its output rows come in no particular order: `ORDER BY document_key, segnum` where order matters |
 | `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises. Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
@@ -423,7 +432,7 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
 - `COPY` writes rows in the order given. Records read by the readers come in file order; records
   you build yourself need an `ORDER BY`.
 - A large file is read by up to `erpl_idoc_split_threads` threads (8; `0` = all of DuckDB's),
-  in ranges of `erpl_idoc_split_bytes` (32 MB; `0` = one thread per file). Every thread of an
+  in ranges of `erpl_idoc_split_size` (`'32MiB'`; `'0'` = one thread per file). Every thread of an
   order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.

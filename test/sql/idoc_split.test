@@ -38,7 +38,7 @@ foreach f split_fixed split_lf split_crlf split_utf8
 
 # one thread per file
 statement ok
-SET erpl_idoc_split_bytes = 0;
+SET erpl_idoc_split_size = 0;
 
 statement ok
 CREATE OR REPLACE TABLE w_raw AS FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc');
@@ -60,7 +60,7 @@ CREATE OR REPLACE TABLE w_val AS FROM sap_idoc_validate('__TEST_DIR__/${f}.idoc'
 
 # ranges of ~16 KB: dozens per file
 statement ok
-SET erpl_idoc_split_bytes = 16384;
+SET erpl_idoc_split_size = 16384;
 
 query I
 SELECT (SELECT count(*) FROM (FROM sap_idoc_read_raw('__TEST_DIR__/${f}.idoc') EXCEPT ALL FROM w_raw))
