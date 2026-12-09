@@ -1,38 +1,19 @@
-# Community Extensions descriptor for erpl_idoc.
-# Copy this into duckdb/community-extensions as extensions/erpl_idoc/description.yml
-# when opening the distribution PR. Declares a minimum DuckDB version so the binary
-# (built against the stable C-extension API baseline) stays forward-compatible.
+# Community Extensions descriptor for erpl_idoc: the copy of
+# duckdb/community-extensions extensions/erpl_idoc/description.yml. At a release, `version` is the
+# tag (without the v) and `ref` and `variegata` are the tagged commit's full SHA; the bump PR to
+# community-extensions changes those three lines.
 extension:
   name: erpl_idoc
-  description: Read and write SAP IDoc flat files as SQL tables and byte-valid IDoc output
-  version: 0.1.0
+  version: 2026.12.09
+  description: Read & write SAP IDoc files (flat + IDoc-XML) as SQL in DuckDB — a community extension in the erpl family.
   language: C++
   build: cmake
-  license: BSL-1.1
-  excluded_platforms: "windows_amd64_mingw"
-  requires_toolchains: ""
+  excluded_platforms: "windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;"
+  license: BSL 1.1
+  requires_toolchains: "cmake, openssl"
   maintainers:
-    - datazoo
-
+    - jrosskopf
 repo:
   github: DataZooDE/erpl-idoc
-  ref: main
-
-docs:
-  hello_world: |
-    -- Read an IDoc flat file as SQL
-    SELECT segnam, hlevel, sdata FROM sap_idoc_read('flight.idoc');
-    -- Typed access via a segment dictionary (offline CSV or a table)
-    SELECT airlineid, flightdate
-    FROM sap_idoc_read_segment('flight.idoc', 'E1BPSBONEW', 'flight_dict.csv');
-    -- Byte-exact round trip through the custom COPY writer
-    COPY (SELECT raw_record FROM sap_idoc_read_raw('flight.idoc') ORDER BY record_index)
-      TO 'out.idoc' (FORMAT sap_idoc);
-  extended_description: |
-    erpl_idoc makes DuckDB a first-class SAP IDoc reader and writer. It parses the
-    fixed-width flat-file format (control record EDI_DC40, data records EDI_DD40),
-    supports generic (raw) and typed (dictionary-driven) modes, and emits byte-valid
-    IDoc files via COPY (FORMAT sap_idoc). The flat-file core is pure and offline (no SAP
-    / NW RFC SDK). Typed mode consumes a segment dictionary as data — sourced either
-    offline (CSV/Parquet/table) or online from a live SAP system by composing the
-    sibling erpl_rfc extension in SQL (IDOCTYPE_READ_COMPLETE). Minimum DuckDB v1.5.4.
+  ref: f9b4678821bc2b16675922473ffb95ede55f6897
+  variegata: f9b4678821bc2b16675922473ffb95ede55f6897

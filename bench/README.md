@@ -19,9 +19,9 @@ is e.g. `make bench_data BENCH_S2='--files 50000'`.
 
 | | Use case | Data | Steps (oracle) |
 |---|---|---|---|
-| S1 | POS chain: the tills' daily exports become one WPUBON01 IDoc per store and day (examples/03 at chain scale) | 50 stores × 30 days × 200 receipts: 1.5M receipt lines, 1,500 files, ~3.6M records | `build` (files written), `validate` (0 findings), `report` (revenue and payments per method equal the generator's Decimal totals) |
+| S1 | POS chain: the tills' daily exports become one WPUBON01 IDoc per store and day (examples/03 at chain scale) | 50 stores × 30 days × 200 receipts: 1.5M receipt lines, 1,500 files, ~3.6M records | `build` (files written), `validate` (0 findings), `onefile` (all IDocs into one file), `report` (revenue and payments per method equal the generator's Decimal totals) |
 | S2 | Partner archive: 6 real IDoc types in `<type>/<partner>/<month>/`, 1% of the flight bookings damaged on purpose | 500,000 files, ~1M IDocs | `inventory` (IDocs per type), `search` (a passenger across the archive), `validate` (findings equal the planted damage exactly, as a multiset) |
-| S3 | SAP file-port export: line-framed UTF-8, records as long as their segment, umlauts throughout | one file, 1M IDocs, 744 MB | `read`, `typed_parquet`, `decode_json` (counts), `roundtrip` (COPY back is byte-identical) |
+| S3 | SAP file-port export: line-framed UTF-8, records as long as their segment, umlauts throughout; the same IDocs as IDoc-XML | one file, 1M IDocs, 744 MB (767 MB as XML) | `read`, `typed_parquet`, `decode_json`, `decoders` (counts), `roundtrip` (COPY back is byte-identical), `xml_read`, `xml_records` |
 
 The IDocs are generated from files that SAP wrote with real values, which validate clean:
 `test/fixtures/flight.idoc`, `w43_utf8.idoc` and the clean types of `test/fixtures/idocs/`.
@@ -47,22 +47,26 @@ the step.
 
 ## Results
 
-Release build, 32-core machine, `threads=16`.
+Release build, 32-core machine, `threads=16`. "Release" is the run on the release candidate
+(2026-12-09), with other work on the machine (load 10-40): times vary by up to 30 % between runs.
 
-| Step | Baseline (main 05abaef, 2026-12-08) | After |
-|---|---|---|
-| S1/build | 62.5 s, **14.5 GB** | 61 s, 4.7 GB (phase 4: encode 94 s -> 15 s, number 19.5 s/14 GB -> 4.4 s; the rest is DuckDB storing 3.6M 1 KB rows, see below); **38.5 s** with one grouped COPY for the 1,500 files (11 s, 0.9 GB, instead of 53 s) |
-| S1/validate | killed past 24 GB (`main` mixes files across a glob; #58/#71) | **4.9 s, 319 MB** (streaming validate, phase 1) |
-| S1/report | 17.8 s, 3.1 GB | 16.6 s, **1.0 GB** (phase 3: decode, then join -- as example 03 does) |
-| S2/inventory | 2.9 s, 0.7 GB | |
-| S2/search | 0.5 s, 0.2 GB | |
-| S2/validate | fails: no `filename` column before #71; after #71 killed past 24 GB | **23.5 s, 315 MB** (phase 1) |
-| S3/read | 3.3 s (225 MB/s), 84 MB | 0.70 s (phase 3b), **0.31 s**, 2.4 GB/s (phase 4: each line measured once) |
-| S3/typed_parquet | 20.6 s, 0.3 GB | 5.7 s (phase 3), 1.45 s (phase 3b), **0.91 s** (phase 4) |
-| S3/decode_json | 107.9 s, 0.5 GB | 17.2 s (phase 2), **9.6 s**, 1.6 GB (phase 3b, 8 threads) |
-| S3/roundtrip | 29.3 s, 2.8 GB | 27 s, 96 MB (phase 3b: no sort needed), **7.2 s** (phase 4: each record measured once) |
-| S3/decoders (added in phase 2) | 5.5 s | **0.97 s** (phase 2) |
-| S3/read_long (added in phase 3) | 24.6 s | 5.1 s (phase 3), 1.2 s (phase 3b), **0.59 s** (phase 4) |
+| Step | Baseline (main 05abaef, 2026-12-08) | Release (2026-12-09) | What changed it |
+|---|---|---|---|
+| S1/build | 62.5 s, **14.5 GB** | **33.9 s**, 4.6 GB | vectorized encoders, `sap_idoc_number` without a quadratic join, one grouped COPY for the 1,500 files; the rest is DuckDB storing 3.6M 1 KB rows (see above) |
+| S1/validate | killed past 24 GB | **2.1 s, 313 MB** | streaming native validate |
+| S1/onefile (added at release) | 20.5 s, **10.9 GB** (grouped COPY before its bounded sort) | **14.4 s, 935 MB** | sort in `erpl_idoc_copy_sort_memory`, runs on disk beyond it |
+| S1/report | 17.8 s, 3.1 GB | **8.9 s**, 3.3 GB | decode first, then join |
+| S2/inventory | 2.9 s, 0.7 GB | 2.9-4.2 s, 0.8 GB | no file opened twice to plan splits (6-7 s before that fix) |
+| S2/search | 0.5 s, 0.2 GB | 1.0 s, 0.2 GB | |
+| S2/validate | fails, then killed past 24 GB | **5.5 s, 302 MB** | streaming native validate, per file |
+| S3/read | 3.3 s (225 MB/s), 84 MB | **0.33 s**, 2.3 GB/s | one large file split across threads; each line measured once |
+| S3/read_long | 24.6 s | **0.61 s** | vectorized readers, projection pushdown |
+| S3/typed_parquet | 20.6 s, 0.3 GB | **0.82 s**, 0.5 GB | the same, plus the split |
+| S3/decode_json | 107.9 s, 0.5 GB | **8.1 s**, 1.4 GB | vectorized decoders |
+| S3/decoders | 5.5 s | **0.98 s** | vectorized decoders |
+| S3/roundtrip | 29.3 s, 2.8 GB | **7.2 s, 95 MB** | file order without a sort; each record measured once |
+| S3/xml_read | 38.8 s, **13.5 GB** | **25.6 s, 135 MB** | IDoc-XML read one IDoc at a time |
+| S3/xml_records | 44.1 s, **10.5 GB** | **37.5 s, 106 MB** | the same |
 
 Two findings of the baseline beyond the plan:
 - Line-framed UTF-8 files read about 7× slower than fixed-width ones: 225 MB/s against ~1.7 GB/s.
