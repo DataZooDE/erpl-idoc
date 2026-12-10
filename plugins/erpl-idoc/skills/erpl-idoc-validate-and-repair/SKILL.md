@@ -34,9 +34,11 @@ IDoc at a time in constant memory. Every rule, its message, cause and fix is in
    table without a `filename` column.
 4. **Fix the first finding of an IDoc first.** One missing or extra segment also shifts the numbering, so
    `segnum_not_canonical` (and `wrong_parent`) follow on the segments after it. Order by `segnum`.
-5. **Syntax only.** "Does this customer/flight exist?" is not checked: SAP answers that with status 51 after
-   sending. Status 60 (inbound syntax error) is what the validator catches beforehand; 56 is a missing
-   partner profile (WE20), not a file problem.
+5. **Validate first, whatever the status.** A bad value (a date like `20261315`, a NUMC with letters) often
+   reaches SAP's application and comes back as status **51**, not 60; the validator finds it
+   (`dats_invalid`, `numc_invalid`). What it cannot check is business existence ("does this
+   customer/flight exist?"): when the file validates clean and SAP still says 51, read SAP's message.
+   56 is a missing partner profile (WE20), not a file problem.
 6. **`no_data_records` is the only `warning`**; every other rule is an `error`.
 7. **Blank fields and CHAR fields are never findings.** Value rules check non-blank NUMC/DATS/TIMS/DEC/CURR/QUAN
    only. Readers do not check NUMC at all (it stays text): letters there show up only here, as `numc_invalid`.
@@ -187,7 +189,8 @@ WHERE flightdate IS NULL;
 ```
 
 The fix: decode the segment to a STRUCT, replace the fields, encode it again. The encoder refuses anything
-SAP would refuse, so a fix that is still wrong fails loudly (`struct_update` needs DuckDB 1.5; on older
+SAP would refuse, so a fix that is still wrong fails loudly. Afterwards compare the fixed file with the
+original byte by byte (`cmp -l rejected.idoc fixed.idoc` lists only the bytes you meant to change) (`struct_update` needs DuckDB 1.5; on older
 versions spell the STRUCT out):
 
 ```sql

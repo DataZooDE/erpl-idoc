@@ -44,5 +44,7 @@ connection. Never print secrets. Put the user's path in place of `<path>` and th
 7. Report a table — what, finding, next step — covering framing, code page, types and counts, partners, segments,
    fields. List as suspicious: several IDoc types or senders in one file, a reader error or a needed
    `lenient`, a single-byte code page, an empty `arckey`, segments the dictionary does not know, NULLs from
-   `strict := false`, an IDoc type the dictionary is not for. For anything suspicious offer
+   `strict := false`, an IDoc type the dictionary is not for, sender = receiver or `direct` 1 (outbound) in
+   what should be inbound files, and SDATA that starts with its own segment name (placeholder or test data,
+   not business values). For anything suspicious offer
    `/erpl-idoc:validate <path> <structure> <dict>`; for a missing dictionary point to `erpl-idoc-setup`.

@@ -26,6 +26,9 @@ are depends on who wrote the file, and only you know that: `encoding :=` says it
 1. **Pick the code page for the producer, then check a known name.** Reading single-byte text as `'utf-8'`
    (the default) or `'ascii'` stops with a hint. `'latin-1'` and `'cp1252'` accept every byte, so the wrong one
    of those gives wrong characters without an error: a UTF-8 `Müller` read as latin-1 is `MÃ¼ller`.
+   With the default `'utf-8'` erpl_idoc never mis-decodes silently, so garbage a user already saw comes from
+   a wrong single-byte pick or another tool. latin-1 turns `0x80`–`0x9F` into invisible control characters:
+   look at the code points with `encode(passname)` (a cast to BLOB fails on such strings).
 2. **A non-Unicode SAP means `'latin-1'`, a Windows tool `'cp1252'`.** They differ only in `0x80`–`0x9F`:
    cp1252 has `€ ‚ „ … ‹ Ÿ` there, latin-1 control characters, which is how SAP itself reads such bytes.
 3. **A Unicode SAP's file port writes UTF-8 lines with widths in characters.** An umlaut is two bytes in one
@@ -89,8 +92,9 @@ terminated IDoc record". Damaged files (truncated, misaligned) belong to `erpl-i
 ```sql
 SELECT left(xml, 60) AS xml_start FROM sap_idoc_to_xml('flight.idoc', 'flight.dict.csv');
 
--- write it to a file: one value, no header, no quoting
-COPY (SELECT xml FROM sap_idoc_to_xml('flight.idoc', 'flight.dict.csv'))
+-- write it to a file: one value, no header, no quoting, so nothing is escaped;
+-- rtrim: the value already ends in a newline and CSV would add a second one
+COPY (SELECT rtrim(xml, chr(10)) FROM sap_idoc_to_xml('flight.idoc', 'flight.dict.csv'))
   TO 'out_flight.xml' (FORMAT csv, HEADER false, QUOTE '');
 ```
 
@@ -134,7 +138,7 @@ A cp1252 or latin-1 file becomes a UTF-8 file-port file through XML, which decod
 writes UTF-8:
 
 ```sql
-COPY (SELECT xml FROM sap_idoc_to_xml('flight_latin1.idoc', 'flight.dict.csv', encoding := 'cp1252'))
+COPY (SELECT rtrim(xml, chr(10)) FROM sap_idoc_to_xml('flight_latin1.idoc', 'flight.dict.csv', encoding := 'cp1252'))
   TO 'flight_cp1252.xml' (FORMAT csv, HEADER false, QUOTE '');
 COPY (SELECT raw_record FROM sap_idoc_xml_to_records('flight_cp1252.xml', 'flight.dict.csv'))
   TO 'flight_utf8_port.idoc' (FORMAT sap_idoc, framing 'lf', dict 'flight.dict.csv');

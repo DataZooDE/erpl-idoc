@@ -57,6 +57,8 @@ a **control record** per IDoc plus a data record per segment (`sap_idoc_encode_c
 ## Recipe 1 — partner rows to validated bookings
 
 The rows as a partner file delivers them (all text), mapped and checked; rejected rows keep their reason.
+From a real file: `CREATE TABLE inbound AS FROM read_csv('bookings.csv', delim = ';', header = true,
+all_varchar = true);` — here the same rows inline:
 
 ```sql
 CREATE OR REPLACE TABLE inbound AS SELECT * FROM (VALUES
@@ -75,7 +77,11 @@ SELECT b.agency_ref, substr(b.flight, 1, 2) AS airlineid, TRY_CAST(substr(b.flig
        b.customer_no, b.passenger AS passname,
        CASE WHEN try_strptime(b.flight_date, '%d.%m.%Y') IS NULL THEN 'invalid flight date ' || b.flight_date
             WHEN c.sap_value IS NULL THEN 'unknown travel class ' || b.travel_class
-            ELSE sap_idoc_encode_segment_error('E1BPSBONEW', {passname: b.passenger}, 'flight.dict.csv')
+            -- check the same struct that is encoded later, so every field's problem becomes a reason
+            ELSE sap_idoc_encode_segment_error('E1BPSBONEW',
+                     {airlineid: substr(b.flight, 1, 2), connectid: TRY_CAST(substr(b.flight, 3) AS INTEGER),
+                      flightdate: try_strptime(b.flight_date, '%d.%m.%Y')::DATE, customerid: b.customer_no,
+                      class: c.sap_value, passname: b.passenger}, 'flight.dict.csv')
        END AS rejection
 FROM inbound b LEFT JOIN class_codes c ON c.partner_value = b.travel_class;
 
@@ -96,7 +102,7 @@ FROM accepted
 UNION ALL
 SELECT document_key, 2, 'E1BPSBONEW',
        sap_idoc_encode_segment('E1BPSBONEW', {airlineid: airlineid, connectid: connectid, flightdate: flightdate,
-                               customerid: customer_no, class: class, agencynum: 55, passname: passname},
+                               customerid: customer_no, class: class, passname: passname},
                                'flight.dict.csv')
 FROM accepted;
 
@@ -104,6 +110,8 @@ CREATE OR REPLACE TABLE numbered AS SELECT * FROM sap_idoc_number('segments', 'f
 
 SET VARIABLE run_at = TIMESTAMP '2026-12-06 09:30:00';   -- CREDAT/CRETIM; in a job: now()::TIMESTAMP
 
+-- sender = the partner (SAP finds its inbound partner profile, WE20, by sndprt/sndprn);
+-- receiver = your SAP system's logical system; sndpor = the port the profile names (WE21)
 CREATE OR REPLACE MACRO control_record(idoctyp, mestyp, sender, arckey) AS
   sap_idoc_encode_control({tabnam: 'EDI_DC40', mandt: '001', direct: '2',   -- 2 = inbound into SAP
                            idoctyp: idoctyp, mestyp: mestyp,
@@ -114,7 +122,7 @@ CREATE OR REPLACE MACRO control_record(idoctyp, mestyp, sender, arckey) AS
 
 CREATE OR REPLACE TABLE outbound AS
 SELECT document_key, 0 AS record_index, 'C' AS record_type,
-       control_record('FLIGHTBOOKING_CREATEFROMDAT01', 'FLIGHTBOOKING_CREATEFROMDAT', 'A4HCLNT001',
+       control_record('FLIGHTBOOKING_CREATEFROMDAT01', 'FLIGHTBOOKING_CREATEFROMDAT', 'SUNTRAVEL',
                       agency_ref) AS raw_record
 FROM accepted
 UNION ALL
@@ -139,6 +147,9 @@ SELECT c.arckey, s.passname, s.flightdate, s.class
 FROM sap_idoc_read_control('out_bookings.idoc') c
 JOIN sap_idoc_read_segment('out_bookings.idoc', 'E1BPSBONEW', 'flight.dict.csv', typed := true) s
   USING (document_key);
+
+-- the file as SAP will read it: no rows means sound
+SELECT * FROM sap_idoc_validate('out_bookings.idoc', 'flight.structure.csv', 'flight.dict.csv');
 ```
 
 ## Recipe 2 — many segments per IDoc, one IDoc per store and day
@@ -245,6 +256,7 @@ publishes nothing. Big groups are sorted in `erpl_idoc_copy_sort_memory` (`'256M
 | `BOOLEAN` | CHAR(1) flag | `X` or blank |
 | `VARCHAR` | CHAR | placed by character (an umlaut is one position) |
 | `DOUBLE` | CHAR | refused — format it or cast to `DECIMAL` |
+| `NULL` struct field | any | blank, as an unset field in SAP |
 
 ## When it fails
 

@@ -27,7 +27,8 @@ it comes from).
 1. **`document_key` restarts in every file.** Across files, an IDoc is `(filename, document_key)`: pass
    `filename := true` to both readers and join `USING (filename, document_key)`, or rows multiply.
 2. **SAP's numbers come back as text.** The readers return `segnum`, `psgnum` and `hlevel` as the file holds
-   them (`'000002'`); cast them (`segnum::INT`) for arithmetic. `sap_idoc_validate` and `sap_idoc_number`
+   them, zero- or blank-padded (`'000002'`, `'     2'`, depending on the producer); cast them
+   (`segnum::INT`) for arithmetic and comparison, never compare the text. `sap_idoc_validate` and `sap_idoc_number`
    return integers.
 3. **`typed := true` stops at the first bad value.** A date like `20300231` or `12.5x` in a decimal stops the
    query, naming field, value, segment, document and file. In an archive, add `strict := false` to read such
