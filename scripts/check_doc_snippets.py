@@ -4,8 +4,9 @@
 Usage:
     python3 scripts/check_doc_snippets.py [--live] [--out PATH] [FILE ...]
 
-Scans README.md, docs/**/*.md and examples/**/README.md (or only the FILE arguments) and
-runs every ```sql fence against the built shell with erpl_idoc loaded:
+Scans README.md, docs/**/*.md, examples/**/README.md and the Claude Code plugin's markdown
+(plugins/erpl-idoc/**/*.md: skills, their references, commands) -- or only the FILE arguments --
+and runs every ```sql fence against the built shell with erpl_idoc loaded:
 
 - Blocks run in one temporary directory populated by scripts/doc_snippets/fixtures.sh (the
   files the docs refer to: flight.idoc, flight.dict.csv, ...), files in path order, so a guide
@@ -21,7 +22,11 @@ runs every ```sql fence against the built shell with erpl_idoc loaded:
 - EXPECTED-ERROR (keyed the same way in expected_errors.txt): must fail; passing is a FAIL.
 
 It also resolves every sap_idoc_* name written in a code span, a fence, or before "(" in
-the scanned markdown against duckdb_functions(); an unknown name is a FAIL.
+the scanned markdown against duckdb_functions(), every erpl_idoc_* name against
+duckdb_settings(), every erpl-idoc-<skill> and /erpl-idoc:<command> against the plugin's
+directories; an unknown name is a FAIL. Names that are fine without being registered go in
+scripts/doc_snippets/allowed_names.txt ("name<TAB>reason"). Finally it checks the plugin's
+manifests and every skill's frontmatter (name = directory, a description).
 
 Writes a TSV (status, file, line, first SQL line, detail) to --out (default
 build/doc-snippets.tsv) and prints
@@ -49,6 +54,10 @@ LIVE_RE = re.compile(
     re.IGNORECASE,
 )
 NAME_RE = re.compile(r"\b(sap_idoc_[a-z0-9_]+)\b")
+SETTING_RE = re.compile(r"\b(erpl_idoc_[a-z0-9_]+)\b")
+SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-idoc-[a-z0-9-]*[a-z0-9])\b")
+COMMAND_RE = re.compile(r"/erpl-idoc:([a-z0-9-]+)")
+PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "erpl-idoc")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 
 
@@ -60,12 +69,12 @@ def default_files():
     files = []
     if os.path.exists(os.path.join(REPO_ROOT, "README.md")):
         files.append("README.md")
-    for scan in ("docs", "examples"):
+    for scan in ("docs", "examples", "plugins"):
         base = os.path.join(REPO_ROOT, scan)
         for root, dirs, names in os.walk(base):
             dirs.sort()
             for n in sorted(names):
-                if n.endswith(".md") and (scan == "docs" or n == "README.md"):
+                if n.endswith(".md") and (scan != "examples" or n == "README.md"):
                     files.append(os.path.relpath(os.path.join(root, n), REPO_ROOT))
     return files
 
@@ -100,6 +109,69 @@ def keyed(path):
         return set()
     with open(p, encoding="utf-8") as f:
         return {l.rstrip("\n") for l in f if l.strip() and not l.startswith("#")}
+
+
+def plugin_names(sub, suffix):
+    base = os.path.join(PLUGIN_DIR, sub)
+    if not os.path.isdir(base):
+        return set()
+    return {n[: -len(suffix)] if suffix else n for n in os.listdir(base)
+            if (n.endswith(suffix) if suffix else os.path.isdir(os.path.join(base, n)))}
+
+
+def frontmatter(text):
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return None
+    out, key = {}, None
+    for line in m.group(1).splitlines():
+        k = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if k:
+            key = k.group(1)
+            out[key] = k.group(2).strip()
+        elif key and line.startswith(" "):
+            out[key] = (out[key] + " " + line.strip()).strip()
+    return out
+
+
+def check_plugin(add):
+    """Manifests and frontmatter: what `claude plugin validate` would refuse, plus our naming rules."""
+    import json
+    if not os.path.isdir(PLUGIN_DIR):
+        return
+    try:
+        market = json.load(open(os.path.join(REPO_ROOT, ".claude-plugin", "marketplace.json"), encoding="utf-8"))
+        plugin = json.load(open(os.path.join(PLUGIN_DIR, ".claude-plugin", "plugin.json"), encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        add("FAIL", "plugins/erpl-idoc", 0, "manifest", f"unreadable manifest: {e}")
+        return
+    entries = [p for p in market.get("plugins", []) if p.get("source") == "./plugins/erpl-idoc"]
+    if not entries or entries[0].get("name") != plugin.get("name"):
+        add("FAIL", ".claude-plugin/marketplace.json", 0, "manifest",
+            "no entry with source ./plugins/erpl-idoc and the name of plugin.json")
+    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(plugin.get("version", ""))):
+        add("FAIL", "plugins/erpl-idoc/.claude-plugin/plugin.json", 0, "manifest", "version is not a tag date")
+    for kind, sub, fname in (("skill", "skills", "SKILL.md"), ("command", "commands", None)):
+        base = os.path.join(PLUGIN_DIR, sub)
+        for n in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            path = os.path.join(base, n, fname) if fname else os.path.join(base, n)
+            rel = os.path.relpath(path, REPO_ROOT)
+            if fname and not os.path.isfile(path):
+                add("FAIL", rel, 0, "frontmatter", "skill directory without SKILL.md")
+                continue
+            if not fname and not n.endswith(".md"):
+                continue
+            fm = frontmatter(open(path, encoding="utf-8").read())
+            if fm is None:
+                add("FAIL", rel, 1, "frontmatter", "no frontmatter")
+                continue
+            if fname and fm.get("name") != n:
+                add("FAIL", rel, 1, "frontmatter", f"name {fm.get('name')!r} differs from the directory {n!r}")
+            desc = fm.get("description", "").strip("> ")
+            if len(desc) < 40:
+                add("FAIL", rel, 1, "frontmatter", f"{kind} without a real description")
+            if fname and "Use when" not in desc:
+                add("FAIL", rel, 1, "frontmatter", "description lacks a 'Use when' clause")
 
 
 def run_sql(duckdb, preamble, sql, cwd):
@@ -147,7 +219,12 @@ def main():
                            input=preamble + "\nSELECT DISTINCT function_name FROM duckdb_functions() "
                                             "WHERE function_name LIKE 'sap_idoc_%';\n",
                            capture_output=True, text=True).stdout.split()
-    known = set(names) | {l.split("\t")[0] for l in keyed("allowed_names.txt")}
+    settings = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],
+                              input=preamble + "\nSELECT name FROM duckdb_settings() WHERE name LIKE 'erpl_idoc_%';\n",
+                              capture_output=True, text=True).stdout.split()
+    allowed = {l.split("\t")[0] for l in keyed("allowed_names.txt")}
+    known = set(names) | set(settings) | allowed
+    skills, commands = plugin_names("skills", ""), plugin_names("commands", ".md")
     if not names:
         print("could not list the extension's functions", file=sys.stderr)
         return 2
@@ -166,10 +243,16 @@ def main():
     subprocess.run(["bash", os.path.join(SUPPORT_DIR, "fixtures.sh"), work], check=True, cwd=REPO_ROOT)
     for f in files:
         text = open(os.path.join(REPO_ROOT, f), encoding="utf-8").read()
-        for ref in set(NAME_RE.findall(" ".join(CODE_SPAN_RE.findall(text))) +
-                       [n for b, _ in sql_blocks(text) for n in NAME_RE.findall(b)]):
+        spans = " ".join(CODE_SPAN_RE.findall(text)) + " " + " ".join(b for b, _ in sql_blocks(text))
+        for ref in set(NAME_RE.findall(spans) + SETTING_RE.findall(spans)):
             if ref not in known:
-                add("FAIL", f, 0, ref, f"unknown function name {ref}")
+                add("FAIL", f, 0, ref, f"unknown function or setting name {ref}")
+        for ref in set(SKILL_RE.findall(text)):
+            if ref not in skills and ref not in allowed:
+                add("FAIL", f, 0, ref, f"unknown plugin skill {ref}")
+        for ref in set(COMMAND_RE.findall(text)):
+            if ref not in commands and f"/erpl-idoc:{ref}" not in allowed:
+                add("FAIL", f, 0, ref, f"unknown plugin command /erpl-idoc:{ref}")
         # The page runs once, as one script, its blocks in order with a marker before each:
         # a block that changes something outside (sends an IDoc to SAP) runs exactly once.
         runnable, any_live = [], False
@@ -209,6 +292,8 @@ def main():
                 add("EXPECTED-ERROR" if not ok else "FAIL", f, line, first_line(b),
                     detail if not ok else "expected an error but the block passed")
 
+    if not a.files:
+        check_plugin(add)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as o:
