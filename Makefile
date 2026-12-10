@@ -75,6 +75,13 @@ examples_live: debug
 check_docs: debug
 	python3 scripts/check_doc_snippets.py
 
+# The Claude Code plugin's manifests, as Claude Code itself reads them (needs the claude CLI);
+# check_docs covers the names, the SQL and the frontmatter of the skills and commands.
+.PHONY: validate_plugin
+validate_plugin:
+	claude plugin validate .
+	claude plugin validate plugins/erpl-idoc
+
 check_docs_live: debug
 	bash test/e2e/setup_a4h_idoc.sh >/dev/null
 	python3 scripts/check_doc_snippets.py --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc

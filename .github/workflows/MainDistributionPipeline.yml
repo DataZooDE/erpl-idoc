@@ -120,6 +120,51 @@ jobs:
       extension_name: erpl_idoc
       exclude_archs: 'windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;'
 
+  # README.md, docs/, the example READMEs and the Claude Code plugin (plugins/erpl-idoc) are
+  # checked against the freshly built extension: every function, setting, skill and command
+  # they name must exist, every offline SQL block must run, the plugin's manifests and skill
+  # frontmatter must be sound; the examples must print their PASS lines. Uses the stock v1.5.6
+  # CLI plus the linux_amd64 artifact, so it adds a minute after the build, not a build.
+  docs-check:
+    name: Docs, examples and plugin check (v1.5.6)
+    needs: duckdb-v154-build
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download extension artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: erpl_idoc-v1.5.6-extension-linux_amd64
+          path: ./extension_artifact
+
+      - name: Download DuckDB CLI
+        run: |
+          curl -fsSL -o duckdb_cli.zip https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-linux-amd64.zip
+          unzip -q duckdb_cli.zip -d duckdb_cli
+
+      # The scripts directly, not make: the Makefile includes the extension-ci-tools
+      # submodule, which this job does not check out.
+      - name: Check docs, skills and commands
+        env:
+          DUCKDB: ${{ github.workspace }}/duckdb_cli/duckdb
+          ERPL_IDOC_EXTENSION: ${{ github.workspace }}/extension_artifact/erpl_idoc.duckdb_extension
+        run: python3 scripts/check_doc_snippets.py
+
+      - name: Run the examples
+        env:
+          DUCKDB: ${{ github.workspace }}/duckdb_cli/duckdb
+          ERPL_IDOC_EXTENSION: ${{ github.workspace }}/extension_artifact/erpl_idoc.duckdb_extension
+        run: scripts/run_examples.sh
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc-snippets-report
+          path: build/doc-snippets.tsv
+
   duckdb-v154-deploy:
     name: Deploy (v1.5.6)
     needs: [duckdb-v154-build, duckdb-v154-smoke-test]
