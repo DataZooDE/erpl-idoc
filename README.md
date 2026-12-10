@@ -19,6 +19,11 @@ master data. It covers an IDoc's whole life:
 Reading, building, validating and converting work offline. Sending and monitoring compose with
 [`erpl_rfc`](https://github.com/DataZooDE/erpl), part of the same **erpl** SAP family.
 
+> **🤖 Using an AI assistant?** erpl-idoc ships a [Claude Code plugin](#-claude-code-plugin): seven skills
+> organised by task (read a folder of IDocs, build outbound IDocs, find out why SAP rejects a file, send and
+> monitor, …) and commands that inspect, validate or trace IDocs for you. Install with
+> `/plugin marketplace add DataZooDE/erpl-idoc` → `/plugin install erpl-idoc@erpl-idoc`.
+
 <p align="center">
   <img src="assets/erpl_idoc_demo.gif" alt="erpl_idoc demo: read an IDoc file, decode SDATA into named columns, write a byte-exact IDoc back, and convert flat to IDoc-XML — all in DuckDB SQL" width="820">
 </p>
@@ -137,12 +142,48 @@ duckdb_functions() WHERE function_name LIKE 'sap_idoc_%'`.
 
 ---
 
+## 🤖 Claude Code plugin
+
+erpl-idoc ships a [Claude Code](https://claude.com/claude-code) plugin, so an assistant working with you
+on IDocs knows the functions, their traps and what an error means, instead of guessing. Install it in any
+Claude Code session:
+
+```
+/plugin marketplace add DataZooDE/erpl-idoc
+/plugin install erpl-idoc@erpl-idoc
+```
+
+On Claude Code 2.1.275 or later this is one step: `/plugin install erpl-idoc --marketplace DataZooDE/erpl-idoc`.
+
+| Skill | The task it helps with |
+|---|---|
+| `erpl-idoc-setup` | installing, choosing the function for a task, getting a segment dictionary and tree |
+| `erpl-idoc-read-files` | what is in this file or folder: control records, typed segments, archive inventory and search |
+| `erpl-idoc-build-outbound` | turning business rows into IDoc files SAP accepts, with rejections and their reasons |
+| `erpl-idoc-validate-and-repair` | why SAP rejects a file, what each finding means, damaged files and how to fix them |
+| `erpl-idoc-send-and-monitor` | posting IDocs into SAP exactly once; status, messages and stored data afterwards |
+| `erpl-idoc-formats-and-code-pages` | IDoc-XML ⇄ flat, files from non-Unicode SAP, Windows tools and file ports |
+| `erpl-idoc-pipelines` | scheduled inbound and outbound jobs, volume and memory, next steps with other DataZoo plugins |
+
+| Command | Does |
+|---|---|
+| `/erpl-idoc:inspect <file\|glob> [dict]` | what a file or folder holds: framing, code page, types, partners, a segment sample |
+| `/erpl-idoc:validate <file\|glob> <structure> <dict>` | findings grouped by rule, each with its fix |
+| `/erpl-idoc:status [docnum\|time range]` | an IDoc's status history in SAP, with error messages explained (needs SAP) |
+
+For SAP tables, function modules and connection setup, add erpl's own plugin:
+`/plugin marketplace add DataZooDE/erpl` → `/plugin install erpl@erpl`.
+
+---
+
 ## 📖 Function reference
 
 An argument that names a dictionary, a structure or a table of records is a **file** when it ends
 in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (in any case) -- or, for records, `.idoc`,
 `.txt`, `.dat`, a glob, or any path with a directory (`./po.edi`) -- and otherwise a **table or
-view** name. A name that is neither is refused, never run as SQL.
+view** name. A name that is neither is refused, never run as SQL. A dictionary or structure argument
+may also be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`: that is run as written, so pass
+only SQL you wrote yourself, never a value a user typed.
 
 ### Reading
 

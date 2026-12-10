@@ -64,7 +64,9 @@ CREATE TABLE my_dict AS SELECT * FROM sap_idoc_dict_offsets('my_fields');
 ```
 
 A segment tree written by hand needs `segnam`, `parseg` (empty for a top-level segment), `hlevel`,
-`occmin`, `occmax` and `mandatory`, and `nr` for the order of the segments.
+`occmin`, `occmax` and `mandatory`, and `nr` for the order of the segments. `sap_idoc_validate` also
+reads `idoctyp` and `cimtyp` (empty for a basic type), to check the control records against the type;
+`sap_idoc_number` does without them.
 
 `sap_idoc_dict_validate` and `sap_idoc_structure_validate` report structural problems: overlapping
 fields, fields past `SDATA`, unknown parents, cycles. An empty result means sound:
