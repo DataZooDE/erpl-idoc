@@ -72,16 +72,44 @@ SELECT count(*) FROM (
 ----
 2
 
-# errors of the arguments themselves stay errors: they concern every row
-statement error
+# an unknown field or segment is a reason too: the same text the encode raises, on every row
+# (a NULL struct is NULL, as for any function)
+query T
 SELECT sap_idoc_encode_segment_error('E1BPSBONEW', {nope: 1}, 'test/fixtures/flight_dict.csv');
+----
+sap_idoc_encode_segment: E1BPSBONEW has no field NOPE
+
+query T
+SELECT sap_idoc_encode_segment_error('NOSUCHSEG', {a: 1}, 'test/fixtures/flight_dict.csv');
+----
+sap_idoc_encode_segment: segment NOSUCHSEG is not in the dictionary
+
+query IT
+SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', CASE WHEN k = 4 THEN NULL ELSE {airline: airline} END,
+                                        'test/fixtures/flight_dict.csv')
+FROM bookings ORDER BY k;
+----
+1	sap_idoc_encode_segment: E1BPSBONEW has no field AIRLINE
+2	sap_idoc_encode_segment: E1BPSBONEW has no field AIRLINE
+3	sap_idoc_encode_segment: E1BPSBONEW has no field AIRLINE
+4	NULL
+
+# the encode itself still refuses them
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {nope: 1}, 'test/fixtures/flight_dict.csv');
 ----
 has no field NOPE
 
 statement error
-SELECT sap_idoc_encode_segment_error('NOSUCHSEG', {a: 1}, 'test/fixtures/flight_dict.csv');
+SELECT sap_idoc_encode_segment('NOSUCHSEG', {a: 1}, 'test/fixtures/flight_dict.csv');
 ----
 not in the dictionary
+
+# a dictionary that cannot be read is an error of the call, not of a row
+statement error
+SELECT sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: 'LH'}, 'test/fixtures/no_such_dict.csv');
+----
+failed to read dictionary
 
 # a flag error is a row error too
 query T

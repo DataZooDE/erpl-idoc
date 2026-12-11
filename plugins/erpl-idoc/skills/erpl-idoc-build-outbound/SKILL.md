@@ -34,8 +34,8 @@ a **control record** per IDoc plus a data record per segment (`sap_idoc_encode_c
    `sap_idoc_encode_segment_error` (same arguments, NULL when the row encodes) to turn rejections into rows
    with a reason. `TRY()` would lose the reason.
 3. **Struct field names are checked at bind time.** A field the segment does not have (`passnam`) or a
-   segment the dictionary does not have fails the whole query (Binder Error), in `…_error` too — it is a
-   typo in your SQL, not a bad row.
+   segment the dictionary does not have fails the whole query (Binder Error) — it is a typo in your SQL,
+   not a bad row. `…_error` returns that same message as every row's reason instead of failing.
 4. **Amounts kept as CHAR take text.** WPUBON01 and many BAPI segments hold quantities and amounts as `CHAR`:
    pass `printf('%.2f', amount)` or a `DECIMAL`. A `DOUBLE` is refused, because `0.1 + 0.2` would be written
    as `0.30000000000000004`.
@@ -272,7 +272,7 @@ publishes nothing. Big groups are sorted in `erpl_idoc_copy_sort_memory` (`'256M
 | Binder Error `EDI_DC40 has no field FOO` | typo in the control STRUCT | names are `sap_idoc_read_control`'s columns |
 | `a record holds multi-byte UTF-8 characters … has no place in a fixed-width file` | umlauts, no framing | `framing 'lf', dict '<dictionary>'` |
 | `Directory "out_pos" is not empty! Enable OVERWRITE …` | re-run of a `file_column` COPY | `OVERWRITE`, `OVERWRITE_OR_IGNORE` or `APPEND` |
-| `Cannot open file "out/x.idoc.erpl_idoc.tmp"` / `Failed to create directory "out/x"` | parent directory missing | create it outside SQL (`mkdir -p out`) |
+| `Cannot open file "out/x.idoc.erpl_idoc.tmp"` / `Failed to create directory "out/x"` | parent directory missing; `COPY` does not create it, as DuckDB's own `COPY … (FORMAT csv)` does not | create it outside SQL (`mkdir -p out`) |
 | `sap_idoc_validate` reports `too_many` / `mandatory_missing` | the type's syntax | see erpl-idoc-validate-and-repair |
 | SAP status 56 / 51 after sending | partner profile or application check | erpl-idoc-send-and-monitor |
 

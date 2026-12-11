@@ -52,16 +52,20 @@ struct EncodeSegmentBindData : public FunctionData {
 	std::string segnam;
 	// struct child index -> rule; one entry per child of the input struct
 	vector<EncodeRule> rules;
+	// sap_idoc_encode_segment_error only: why the encode refuses the call itself (an unknown segment
+	// or field) -- every row's reason; empty when the arguments are fine
+	std::string call_error;
 
 	unique_ptr<FunctionData> Copy() const override {
 		auto copy = make_uniq<EncodeSegmentBindData>();
 		copy->segnam = segnam;
 		copy->rules = rules;
+		copy->call_error = call_error;
 		return std::move(copy);
 	}
 	bool Equals(const FunctionData &other) const override {
 		auto &o = other.Cast<EncodeSegmentBindData>();
-		return segnam == o.segnam && rules.size() == o.rules.size();
+		return segnam == o.segnam && rules.size() == o.rules.size() && call_error == o.call_error;
 	}
 };
 
@@ -95,6 +99,8 @@ void RejectControlChars(const std::string &segnam, const EncodeRule &r, const st
 	}
 }
 
+// ERRORS: sap_idoc_encode_segment_error -- an unknown segment or field is the reason of every row, not an error
+template <bool ERRORS>
 unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
                                            LogicalType &return_type) {
 	if (!arguments[0]->IsFoldable() || !arguments[2]->IsFoldable()) {
@@ -144,17 +150,24 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 		}
 		by_name[rule.name] = rule;
 	}
-	if (by_name.empty()) {
-		throw BinderException("sap_idoc_encode_segment: segment %s is not in the dictionary", segnam);
-	}
-
 	auto bind = make_uniq<EncodeSegmentBindData>();
 	bind->segnam = segnam;
+	auto refuse = [&](const std::string &reason) -> unique_ptr<FunctionData> {
+		if (!ERRORS) {
+			throw BinderException(reason);
+		}
+		bind->rules.clear();
+		bind->call_error = reason;
+		return std::move(bind);
+	};
+	if (by_name.empty()) {
+		return refuse(StringUtil::Format("sap_idoc_encode_segment: segment %s is not in the dictionary", segnam));
+	}
 	for (auto &child : StructType::GetChildTypes(idoc_compat::ExpressionType(*arguments[1]))) {
 		auto field = duckdb_compat::Str(child.first);
 		auto it = by_name.find(Upper(field));
 		if (it == by_name.end()) {
-			throw BinderException("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(field));
+			return refuse(StringUtil::Format("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(field)));
 		}
 		bind->rules.push_back(it->second);
 	}
@@ -383,8 +396,10 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			}
 			continue;
 		}
-		std::string reason;
-		if (validity.RowIsValid(row)) {
+		std::string reason; // a NULL struct stays NULL, as for any function
+		if (validity.RowIsValid(row) && !bind.call_error.empty()) {
+			reason = bind.call_error;
+		} else if (validity.RowIsValid(row)) {
 			try {
 				EncodeRow(bind, entries, row, offsets, lengths, values);
 			} catch (InvalidInputException &e) {
@@ -407,7 +422,7 @@ void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	ScalarFunction fun("sap_idoc_encode_segment", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
 	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun<false>),
-	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
+	                   idoc_compat::ScalarBind<EncodeSegmentBind<false>>());
 	RegisterDocScalarFunction(
 	    loader, std::move(fun),
 	    "Build a 1000-character SDATA payload for one segment from typed values: struct fields are matched "
@@ -423,13 +438,13 @@ void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 
 	ScalarFunction err("sap_idoc_encode_segment_error", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
 	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun<true>),
-	                   idoc_compat::ScalarBind<EncodeSegmentBind>());
+	                   idoc_compat::ScalarBind<EncodeSegmentBind<true>>());
 	RegisterDocScalarFunction(
 	    loader, std::move(err),
 	    "Why sap_idoc_encode_segment would reject a row: NULL when the values encode, otherwise the error the "
 	    "encode would raise (a value longer than its field, not a date, too many decimals, ...). Lets one bad "
 	    "row be reported with its reason instead of stopping the batch: keep the rows where it is NULL. "
-	    "Errors of the arguments themselves (an unknown segment or field) still raise.",
+	    "An unknown segment or field is the reason of every row; a dictionary that cannot be read still raises.",
 	    {"SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, passname: name}, "
 	     "'fb.dict.parquet') AS reason FROM bookings WHERE reason IS NOT NULL"},
 	    {"segnam", "values", "dict"});
