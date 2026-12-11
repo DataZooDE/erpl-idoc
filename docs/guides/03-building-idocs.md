@@ -30,7 +30,7 @@ name:
 
 A value that is too long, has too many decimals, or names an unknown field is an error, never
 silently cut. `sap_idoc_encode_segment_error` takes the same arguments and returns that error as
-text, or NULL when the row encodes: keep the rows where it is NULL and send the others back with
+text, or NULL when the row encodes (an unknown field is every row's reason): keep the rows where it is NULL and send the others back with
 their reason, instead of one bad value stopping the batch. A `BOOLEAN` goes into a CHAR(1) flag
 as `X` or blank; the README has [every conversion](../../README.md#writing-and-building).
 

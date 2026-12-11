@@ -316,7 +316,7 @@ into the port folder.
 |---|---|
 | `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank (it reads back as that text), text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
 | `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`. Its output rows come in no particular order: `ORDER BY document_key, segnum` where order matters |
-| `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises. Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
+| `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises (an unknown field or segment included). Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
 | `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
 | `sap_idoc_encode_control(values)` | an `EDI_DC40` record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME, the rest stay blank) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
 | `sap_idoc_encode_sdata(offsets, lengths, values)` | `SDATA` from raw slices |
@@ -479,6 +479,8 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   file, an umlaut is two bytes in one position, and such lines are read by character. A record
   exactly 524 or 1063 *bytes* wide stays byte-sliced.
 - `document_key` restarts in every file: join on `(filename, document_key)`.
+- `COPY … TO 'out/sub/file.idoc'` does not create a missing `out/sub`, just as DuckDB's own `COPY`
+  (`FORMAT csv`, `parquet`) does not: the error is `Cannot open file …`. Create it first (`mkdir -p`).
 - `COPY` writes rows in the order given. Records read by the readers come in file order; records
   you build yourself need an `ORDER BY`.
 - A large file is read by up to `erpl_idoc_split_threads` threads (8; `0` = all of DuckDB's),

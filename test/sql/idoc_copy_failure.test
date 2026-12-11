@@ -53,3 +53,21 @@ query I
 SELECT count(*) FROM glob('__TEST_DIR__/copy_fail_new.idoc*')
 ----
 0
+
+# --- a missing parent directory: an error, as DuckDB's own COPY (FORMAT csv) on v1.5.6 and
+# v2.0.1 -- neither creates it, so the caller does (mkdir -p) -----------------------------
+statement error
+COPY (SELECT 1 AS a) TO '__TEST_DIR__/copy_no_parent_csv/sub/file.csv' (FORMAT csv);
+----
+Cannot open file
+
+statement error
+COPY (SELECT raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc'))
+  TO '__TEST_DIR__/copy_no_parent/sub/file.idoc' (FORMAT sap_idoc);
+----
+Cannot open file
+
+query I
+SELECT count(*) FROM glob('__TEST_DIR__/copy_no_parent/**');
+----
+0
