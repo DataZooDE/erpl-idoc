@@ -48,6 +48,12 @@ it comes from).
    `segnam` is refused.
 8. **Order is kept, until you join.** Readers keep file and record order, so `CREATE TABLE AS` and `COPY` keep
    it. Joins and aggregates need their own `ORDER BY`.
+9. **A file-port file names segment definitions.** SAP's file port writes `SEGNAM` as the definition
+   (`Z2MARAM000`, `E2EDK01005`), EDID4 and IDoc-XML as the type (`Z1MARAM`, `E1EDK01`). The dictionary readers
+   (`sap_idoc_read_fields`, `_read_segment`, `_decode`, `_decode_fields`, `_validate`, `_to_xml`) resolve a
+   definition to its type, by the dictionary's `segdef` or SAP's naming rule (another release's version
+   too), and report the type; filter on `'Z1MARAM'`, not `'Z2MARAM000'`. `sap_idoc_read` and `_read_raw` show
+   `SEGNAM` as written.
 
 ## First look at one file
 
@@ -76,6 +82,13 @@ FROM sap_idoc_read_segment('flight.idoc', 'E1BPSBONEW', 'flight.dict.csv', typed
 SELECT segnam, field_name, datatype, value
 FROM sap_idoc_read_fields('flight.idoc', 'flight.dict.csv')
 WHERE value <> '' ORDER BY segnum, field_pos;
+```
+
+```sql
+-- a file SAP's file port wrote: Z2MAKTM000 in the file, Z1MAKTM in the result
+SELECT segnum, segnam, value
+FROM sap_idoc_read_fields('sap_port_zmatmas05.idoc', 'zmatmas05.dict.csv')
+WHERE field_name = 'MAKTX';
 ```
 
 A header with its items: read both segment types and join on `document_key` (plus `filename` across files)

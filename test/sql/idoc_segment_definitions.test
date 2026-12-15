@@ -1,0 +1,194 @@
+# name: test/sql/idoc_segment_definitions.test
+# description: SAP's file port writes the segment DEFINITION (Z2MARAM000, E2EDK01005) into a data record's SEGNAM,
+#              EDID4 and IDoc-XML the segment TYPE (Z1MARAM, E1EDK01). Everything that reads a record against a
+#              dictionary resolves a definition to its type and reports the type.
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# test/fixtures/sap_port_zmatmas05.idoc: one ZMATMAS05 IDoc as A4H's file port wrote it (Unicode, EDI_DC40_U,
+# records ended by a line feed, trailing blanks trimmed); zmatmas05_dict.csv and zmatmas05.structure.csv are
+# sap_idoc_dictionary / sap_idoc_structure of ZMATMAS05 on the same system.
+
+# the raw reader shows the file as it is
+query I
+SELECT string_agg(DISTINCT segnam, ',' ORDER BY segnam) FROM sap_idoc_read('test/fixtures/sap_port_zmatmas05.idoc');
+----
+Z2MAKTM000,Z2MARAM000,Z2MARCM000,Z2MARDM000,Z2MARMM000,Z2MEANM000
+
+# sap_idoc_read_fields: every record is known, and reported by its type
+query I
+SELECT count(*) FROM sap_idoc_read_fields('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05_dict.csv')
+WHERE field_name IS NULL;
+----
+0
+
+query I
+SELECT string_agg(DISTINCT segnam, ',' ORDER BY segnam)
+FROM sap_idoc_read_fields('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05_dict.csv');
+----
+Z1MAKTM,Z1MARAM,Z1MARCM,Z1MARDM,Z1MARMM,Z1MEANM
+
+query TTT
+SELECT segnum, field_name, value
+FROM sap_idoc_read_fields('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05_dict.csv')
+WHERE segnam = 'Z1MAKTM' AND field_name IN ('SPRAS_ISO', 'MAKTX') ORDER BY segnum, field_name;
+----
+000002	MAKTX	Rillenkugellager 6001
+000002	SPRAS_ISO	DE
+000003	MAKTX	Bearing 6001-2RS
+000003	SPRAS_ISO	EN
+
+# include_unknown := false keeps them all
+query I
+SELECT count(DISTINCT segnum) FROM sap_idoc_read_fields('test/fixtures/sap_port_zmatmas05.idoc',
+  'test/fixtures/zmatmas05_dict.csv', include_unknown := false);
+----
+12
+
+# sap_idoc_read_segment: by the type, or by the definition
+query TT
+SELECT segnum, maktx FROM sap_idoc_read_segment('test/fixtures/sap_port_zmatmas05.idoc', 'Z1MAKTM',
+  'test/fixtures/zmatmas05_dict.csv') ORDER BY segnum;
+----
+000002	Rillenkugellager 6001
+000003	Bearing 6001-2RS
+
+query TT
+SELECT segnum, maktx FROM sap_idoc_read_segment('test/fixtures/sap_port_zmatmas05.idoc', 'z2maktm000',
+  'test/fixtures/zmatmas05_dict.csv') ORDER BY segnum;
+----
+000002	Rillenkugellager 6001
+000003	Bearing 6001-2RS
+
+query I
+SELECT string_agg(werks, ',' ORDER BY segnum) FROM sap_idoc_read_segment('test/fixtures/sap_port_zmatmas05.idoc',
+  'Z1MARCM', 'test/fixtures/zmatmas05_dict.csv');
+----
+1000,2000
+
+# sap_idoc_validate: the tree is checked by type; the file is sound
+query I
+SELECT count(*) FROM sap_idoc_validate('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05.structure.csv',
+  'test/fixtures/zmatmas05_dict.csv') WHERE severity = 'error';
+----
+0
+
+query I
+SELECT count(*) FROM sap_idoc_validate('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05.structure.csv',
+  'test/fixtures/zmatmas05_dict.csv') WHERE rule = 'unknown_segment';
+----
+0
+
+# sap_idoc_decode_fields: the same records from a table
+statement ok
+CREATE TABLE port_records AS SELECT * FROM sap_idoc_read_raw('test/fixtures/sap_port_zmatmas05.idoc');
+
+query I
+SELECT string_agg(DISTINCT segnam, ',' ORDER BY segnam) FROM sap_idoc_decode_fields('port_records',
+  'test/fixtures/zmatmas05_dict.csv') WHERE field_name IS NOT NULL;
+----
+Z1MAKTM,Z1MARAM,Z1MARCM,Z1MARDM,Z1MARMM,Z1MEANM
+
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('port_records', 'test/fixtures/zmatmas05_dict.csv') WHERE field_name IS NULL;
+----
+0
+
+# sap_idoc_decode: a definition names the segment's fields
+query T
+SELECT sap_idoc_decode('Z2MAKTM000', sdata, 'test/fixtures/zmatmas05_dict.csv').maktx
+FROM sap_idoc_read('test/fixtures/sap_port_zmatmas05.idoc') WHERE segnum = '000003';
+----
+Bearing 6001-2RS
+
+# sap_idoc_to_xml: IDoc-XML names a segment by its type
+query II
+SELECT contains(xml, '<Z1MAKTM SEGMENT="1">'), contains(xml, 'Z2MAKTM')
+FROM sap_idoc_to_xml('test/fixtures/sap_port_zmatmas05.idoc', 'test/fixtures/zmatmas05_dict.csv');
+----
+true	false
+
+# --- a standard type: E2... definitions -----------------------------------------------------------
+# flight.idoc rewritten with definitions in SEGNAM: E2SBO_CRE000 is the definition the dictionary's segdef
+# column names; E2BPSBONEW001 is a definition of another release, resolved by SAP's naming rule (E2 -> E1, minus
+# the three-digit version), since a segment type keeps its fields from release to release and only adds new ones.
+statement ok
+COPY (SELECT raw_record FROM (
+  SELECT record_index, raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') WHERE record_type = 'C'
+  UNION ALL
+  SELECT CAST(segnum AS BIGINT), sap_idoc_encode_data_record(
+      CASE segnam WHEN 'E1SBO_CRE' THEN 'E2SBO_CRE000' ELSE 'E2BPSBONEW001' END, mandt, CAST(docnum AS BIGINT),
+      CAST(segnum AS BIGINT), CAST(psgnum AS BIGINT), CAST(hlevel AS BIGINT), sdata)
+  FROM sap_idoc_read('test/fixtures/flight.idoc')) ORDER BY record_index)
+TO '__TEST_DIR__/flight_defs.idoc' (FORMAT sap_idoc);
+
+query T
+SELECT string_agg(segnam, ',' ORDER BY segnum) FROM sap_idoc_read('__TEST_DIR__/flight_defs.idoc');
+----
+E2SBO_CRE000,E2BPSBONEW001
+
+# the same fields as the original file, under the segment types
+query I
+SELECT count(*) FROM (
+  (SELECT segnum, segnam, field_name, value FROM sap_idoc_read_fields('__TEST_DIR__/flight_defs.idoc', 'test/fixtures/flight_dict.csv')
+   EXCEPT ALL
+   SELECT segnum, segnam, field_name, value FROM sap_idoc_read_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv'))
+  UNION ALL
+  (SELECT segnum, segnam, field_name, value FROM sap_idoc_read_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
+   EXCEPT ALL
+   SELECT segnum, segnam, field_name, value FROM sap_idoc_read_fields('__TEST_DIR__/flight_defs.idoc', 'test/fixtures/flight_dict.csv')));
+----
+0
+
+# a dictionary without a segdef column: the naming rule alone
+query I
+SELECT string_agg(DISTINCT segnam, ',' ORDER BY segnam) FROM sap_idoc_read_fields('__TEST_DIR__/flight_defs.idoc',
+  '(SELECT * EXCLUDE (segdef) FROM read_csv_auto(''test/fixtures/flight_dict.csv''))');
+----
+E1BPSBONEW,E1SBO_CRE
+
+query TT
+SELECT passname, flightdate FROM sap_idoc_read_segment('__TEST_DIR__/flight_defs.idoc', 'E1BPSBONEW',
+  'test/fixtures/flight_dict.csv');
+----
+MUELLER	20260715
+
+query TT
+SELECT passname, flightdate FROM sap_idoc_read_segment('__TEST_DIR__/flight_defs.idoc', 'E2BPSBONEW000',
+  'test/fixtures/flight_dict.csv');
+----
+MUELLER	20260715
+
+query I
+SELECT count(*) FROM sap_idoc_validate('__TEST_DIR__/flight_defs.idoc',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv')
+WHERE severity = 'error';
+----
+0
+
+# a name that is neither a type nor a definition of one stays unknown: one row, reported as written
+statement ok
+COPY (SELECT raw_record FROM (
+  SELECT record_index, raw_record FROM sap_idoc_read_raw('test/fixtures/flight.idoc') WHERE record_type = 'C'
+  UNION ALL
+  SELECT CAST(segnum AS BIGINT), sap_idoc_encode_data_record(
+      CASE segnam WHEN 'E1SBO_CRE' THEN 'E2NOSUCHSEG000' ELSE 'E2BPSBONEW' END, mandt, CAST(docnum AS BIGINT),
+      CAST(segnum AS BIGINT), CAST(psgnum AS BIGINT), CAST(hlevel AS BIGINT), sdata)
+  FROM sap_idoc_read('test/fixtures/flight.idoc')) ORDER BY record_index)
+TO '__TEST_DIR__/flight_unknown.idoc' (FORMAT sap_idoc);
+
+query TT
+SELECT segnam, field_name FROM sap_idoc_read_fields('__TEST_DIR__/flight_unknown.idoc', 'test/fixtures/flight_dict.csv')
+ORDER BY segnum;
+----
+E2NOSUCHSEG000	NULL
+E2BPSBONEW	NULL
+
+query TT
+SELECT segnam, rule FROM sap_idoc_validate('__TEST_DIR__/flight_unknown.idoc',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv')
+WHERE rule = 'unknown_segment' ORDER BY segnum;
+----
+E2NOSUCHSEG000	unknown_segment
+E2BPSBONEW	unknown_segment

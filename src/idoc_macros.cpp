@@ -307,6 +307,48 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {nullptr, nullptr}},
      "SELECT * FROM sap_idoc_send_records(path, unit := unit, queue := queue, confirm := confirm, "
      "encoding := encoding)"},
+    // qRFC units wait in SAP's inbound queue (SMQ2, TRFCQIN) until the queue scheduler runs them -- which
+    // it does only for queues registered in SMQR (QIWKTAB). A unit sent to a queue nobody registered stays
+    // READY for ever and no IDoc is created; this says so. `queue` is a name or a pattern with '*'.
+    // Registration patterns are matched with GLOB ('FFDWMS*'); SAP's own entries start with '%'.
+    {DEFAULT_SCHEMA,
+     "sap_idoc_sap_queues",
+     {"queue", nullptr},
+     {{nullptr, nullptr}},
+     "WITH reg AS (SELECT trim(QNAME) AS __pattern "
+     "             FROM sap_read_table('QIWKTAB', FILTER='TYPE EQ ''R''', COLUMNS=['TYPE', 'QNAME']) "
+     "             WHERE NOT starts_with(trim(QNAME), '%')), "
+     "     units AS (SELECT trim(QNAME) AS __q, QCOUNT AS __n, trim(QSTATE) AS __state, trim(ERRMESS) AS __err, "
+     "                      TRY_CAST(TRY_STRPTIME(QRFCDATUM || QRFCUZEIT, '%Y%m%d%H%M%S') AS TIMESTAMP) AS __at "
+     "               FROM sap_read_table('TRFCQIN', "
+     "                      FILTER='QNAME LIKE ''' || replace(replace(queue, '''', ''), '*', '%') || '''', "
+     "                      COLUMNS=['QNAME', 'QCOUNT', 'QSTATE', 'ERRMESS', 'QRFCDATUM', 'QRFCUZEIT']) "
+     "               WHERE trim(QNAME) GLOB queue), "
+     "     queues AS (SELECT __q, count(*) AS __units, arg_min(__state, __n) AS __state, "
+     "                       arg_min(__err, __n) AS __err, min(__at) AS __first FROM units GROUP BY __q "
+     "                UNION ALL "
+     // a queue named exactly is reported also when nothing waits in it: is it registered?
+     "                SELECT queue, 0, NULL, NULL, NULL WHERE NOT contains(queue, '*') "
+     "                  AND queue NOT IN (SELECT __q FROM units)), "
+     "     matched AS (SELECT q.*, (SELECT min(__pattern) FROM reg WHERE q.__q GLOB reg.__pattern) AS __reg "
+     "                 FROM queues q) "
+     "SELECT __q AS queue, __reg IS NOT NULL AS registered, __reg AS registration, __units AS units, "
+     "       __state AS state, __first AS first_unit, nullif(__err, '') AS error, "
+     "       CASE WHEN __reg IS NULL AND __units > 0 "
+     "            THEN 'queue ' || __q || ' is not registered for inbound processing (SMQR): its ' || __units || "
+     "                 ' unit(s) wait in SMQ2 and SAP creates no IDoc until the queue is registered in SMQR or "
+     "activated in SMQ2' "
+     "            WHEN __reg IS NULL "
+     "            THEN 'queue ' || __q || ' is not registered for inbound processing (SMQR): units sent to it "
+     "wait in SMQ2 and SAP creates no IDoc' "
+     "            WHEN __state IN ('SYSFAIL', 'CPICERR', 'ARETRY', 'ANORETRY') "
+     "            THEN 'queue ' || __q || ' stopped with ' || __state || coalesce(': ' || nullif(__err, ''), '') "
+     "                 || ' -- correct the cause, then activate the queue in SMQ2' "
+     "            WHEN __state = 'STOP' THEN 'queue ' || __q || ' was stopped by hand (SMQ2)' "
+     "            WHEN __state = 'RETRY' "
+     "            THEN 'queue ' || __q || ' waits for a retry' || coalesce(': ' || nullif(__err, ''), '') "
+     "       END AS hint "
+     "FROM matched ORDER BY __q "},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 namespace {
@@ -432,7 +474,13 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "is confirmed (sap_rfc_unit_confirm). Run sap_idoc_validate first to stop invalid IDocs. Needs a "
 	    "partner profile (WE20) for the sender and message type, and erpl_rfc.",
 	    "Send an IDoc file into SAP exactly once, one transactional unit per IDoc -- sap_idoc_send_records "
-	    "for a path. Requires erpl_rfc."};
+	    "for a path. Requires erpl_rfc.",
+	    "Check SAP's qRFC inbound queues (SMQ2, table TRFCQIN) for a queue name or a pattern with '*': one row "
+	    "per queue -- queue, registered (for inbound processing in SMQR, table QIWKTAB), registration (the SMQR "
+	    "entry it matches), units waiting, state and error of the first unit, first_unit, and a hint when "
+	    "something keeps the units from being processed. SAP keeps the units of a queue that is not registered "
+	    "READY for ever and creates no IDoc: check the queue before sending with unit := 'qrfc', and after. A "
+	    "queue named exactly is reported also when it is empty. Requires erpl_rfc."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",
@@ -446,7 +494,8 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(docnum_from := '42', docnum_to := '50'), "
 	    "batch_size := 100);",
 	    "CREATE TABLE sent AS SELECT * FROM sap_idoc_send_records('outbound', unit := 'bgrfc', confirm := false);",
-	    "SELECT * FROM sap_idoc_send('orders.idoc', unit := 'trfc');"};
+	    "SELECT * FROM sap_idoc_send('orders.idoc', unit := 'trfc');",
+	    "SELECT queue, registered, units, state, hint FROM sap_idoc_sap_queues('WMS_1000');"};
 	for (idx_t i = 0; IDOC_TABLE_MACROS[i].name != nullptr; i++) {
 		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(IDOC_TABLE_MACROS[i]);
 		info->descriptions.push_back(MacroDoc(table_docs[i], {table_examples[i]}));

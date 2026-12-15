@@ -131,6 +131,14 @@ unique_ptr<FunctionData> DecodeBind(ClientContext &context, vector<unique_ptr<Ex
 		}
 	}
 	auto rules = LoadRules(context, "sap_idoc_decode", dict, bind->segnam, bind->typed);
+	if (rules.empty()) {
+		// a segment definition (E2EDK01005, as SAP's file port writes it) decodes as its type (E1EDK01)
+		auto type = LoadSegmentNames(context, dict, "sap_idoc_decode").Resolve(bind->segnam);
+		if (type != bind->segnam) {
+			bind->segnam = type;
+			rules = LoadRules(context, "sap_idoc_decode", dict, bind->segnam, bind->typed);
+		}
+	}
 	auto it = rules.find(bind->segnam);
 	if (it == rules.end()) {
 		throw BinderException("sap_idoc_decode: dictionary has no fields for segment '%s'", bind->segnam);
@@ -275,6 +283,7 @@ void DecodeFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 struct DecodeRecordsBindData : public TableFunctionData {
 	std::map<std::string, vector<TypedFieldRule>> fields_by_seg;
+	erpl_idoc::SegmentNames segment_names; // a record's SEGNAM may be a definition (SAP's file port)
 	erpl_idoc::TextEncoding encoding = erpl_idoc::TextEncoding::UTF8;
 	idx_t key_col = DConstants::INVALID_INDEX;
 	idx_t type_col = DConstants::INVALID_INDEX;
@@ -322,6 +331,8 @@ unique_ptr<FunctionData> DecodeRecordsBind(ClientContext &context, TableFunction
 		bind->encoding = CheckedEncodingParam(*p);
 	}
 	bind->fields_by_seg = LoadRules(context, "sap_idoc_decode_fields", input.inputs[1].GetValue<string>(), "", false);
+	bind->segment_names =
+	    LoadSegmentNames(context, input.inputs[1].GetValue<string>(), "sap_idoc_decode_fields");
 	for (auto name : {"document_key", "segnum", "psgnum", "hlevel", "segnam", "field_pos", "field_name", "datatype",
 	                  "value"}) {
 		names.emplace_back(name);
@@ -411,6 +422,11 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 			state.have_record = true;
 		}
 		auto it = bind.fields_by_seg.find(state.segnam);
+		if (it == bind.fields_by_seg.end()) {
+			// a segment definition (E2EDK01005, as SAP's file port writes) is decoded and reported as its type
+			state.segnam = bind.segment_names.Resolve(state.segnam);
+			it = bind.fields_by_seg.find(state.segnam);
+		}
 		bool known = it != bind.fields_by_seg.end();
 		idx_t nfields = known ? it->second.size() : 1;
 		while (state.field < nfields && out < STANDARD_VECTOR_SIZE) {

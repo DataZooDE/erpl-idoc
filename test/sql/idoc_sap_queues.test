@@ -1,0 +1,80 @@
+# name: test/sql/idoc_sap_queues.test
+# description: sap_idoc_sap_queues says when qRFC units cannot be processed -- above all a queue nobody registered
+#              for inbound processing (SMQR): SAP then keeps its units READY in SMQ2 and creates no IDoc, and
+#              nothing else says so. Offline: erpl_rfc's sap_read_table is stood in for by a macro over fixed rows
+#              (the live run against A4H is test/e2e/m26_qrfc.sh).
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# without erpl_rfc the macro fails on the RFC reader
+statement error
+SELECT * FROM sap_idoc_sap_queues('WMS_1000');
+----
+sap_read_table
+
+# QIWKTAB (SMQR registrations) and TRFCQIN (units waiting in SMQ2), as RFC_READ_TABLE returns them: text
+statement ok
+CREATE TABLE sap_rows (tab VARCHAR, "TYPE" VARCHAR, QNAME VARCHAR, QCOUNT VARCHAR, QSTATE VARCHAR, ERRMESS VARCHAR,
+                       QRFCDATUM VARCHAR, QRFCUZEIT VARCHAR);
+
+statement ok
+INSERT INTO sap_rows VALUES
+  ('QIWKTAB', 'R', '%QIWK_SCHEDULER', NULL, NULL, NULL, NULL, NULL),
+  ('QIWKTAB', 'R', 'WMS*', NULL, NULL, NULL, NULL, NULL),
+  ('QIWKTAB', 'R', 'EDI_IN', NULL, NULL, NULL, NULL, NULL),
+  ('TRFCQIN', NULL, 'WMS_1000', '000000000000000000000002', 'READY', '', '20261215', '101500'),
+  ('TRFCQIN', NULL, 'WMS_1000', '000000000000000000000001', 'READY', '', '20261215', '101400'),
+  ('TRFCQIN', NULL, 'WMS_2000', '000000000000000000000001', 'SYSFAIL', 'Partner profile not available', '20261215', '090000'),
+  ('TRFCQIN', NULL, 'ORDERS_IN', '000000000000000000000001', 'READY', '', '20261214', '235959'),
+  ('TRFCQIN', NULL, 'ORDERS_IN', '000000000000000000000002', 'READY', '', '20261215', '000001');
+
+statement ok
+CREATE MACRO sap_read_table(tab, "FILTER" := '', "COLUMNS" := []) AS TABLE
+SELECT * EXCLUDE (tab) FROM sap_rows WHERE sap_rows.tab = upper(tab);
+
+# a queue nobody registered: its units wait, and the hint says why
+query TTITTT
+SELECT queue, registered, units, state, first_unit, hint FROM sap_idoc_sap_queues('ORDERS_IN');
+----
+ORDERS_IN	false	2	READY	2026-12-14 23:59:59	queue ORDERS_IN is not registered for inbound processing (SMQR): its 2 unit(s) wait in SMQ2 and SAP creates no IDoc until the queue is registered in SMQR or activated in SMQ2
+
+# registered by a generic entry: units in flight, nothing to say
+query TTTITT
+SELECT queue, registered, registration, units, state, hint FROM sap_idoc_sap_queues('WMS_1000');
+----
+WMS_1000	true	WMS*	2	READY	NULL
+
+# a pattern: one row per queue with units
+query TTIT
+SELECT queue, registered, units, hint FROM sap_idoc_sap_queues('WMS*');
+----
+WMS_1000	true	2	NULL
+WMS_2000	true	1	queue WMS_2000 stopped with SYSFAIL: Partner profile not available -- correct the cause, then activate the queue in SMQ2
+
+query T
+SELECT error FROM sap_idoc_sap_queues('WMS_2000');
+----
+Partner profile not available
+
+# a queue named exactly is reported when it is empty: check it before sending
+query TTTIT
+SELECT queue, registered, registration, units, hint FROM sap_idoc_sap_queues('EDI_IN');
+----
+EDI_IN	true	EDI_IN	0	NULL
+
+query TTIT
+SELECT queue, registered, units, hint FROM sap_idoc_sap_queues('NEW_QUEUE');
+----
+NEW_QUEUE	false	0	queue NEW_QUEUE is not registered for inbound processing (SMQR): units sent to it wait in SMQ2 and SAP creates no IDoc
+
+# SAP's own entries (%QIWK_...) register nothing; a pattern with no units has no rows
+query I
+SELECT count(*) FROM sap_idoc_sap_queues('NOTHING*');
+----
+0
+
+query T
+SELECT registered FROM sap_idoc_sap_queues('XQIWK_SCHEDULER');
+----
+false

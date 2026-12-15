@@ -6,6 +6,10 @@
 // safety rules apply everywhere.
 
 #include "duckdb.hpp"
+#include "duckdb/main/connection.hpp"
+
+#include "duckdb_compat.hpp"
+#include "idoc_segment_names.hpp"
 
 #include <cctype>
 #include <string>
@@ -73,6 +77,44 @@ inline std::string DictSource(const std::string &dict) {
 		    "dictionary '%s' is not a file path, a valid table/view name, or a relation expression", dict);
 	}
 	return dict; // validated table / view identifier
+}
+
+// Adds the segment names of a dictionary or segment structure to `names`: every segnam as a segment
+// type and, where the relation has a segdef column (sap_idoc_dictionary and sap_idoc_structure have one),
+// segdef -> segnam. `from` is a SQL FROM expression (DictSource, or a parenthesised query).
+inline void AddSegmentNames(Connection &con, const std::string &from, const char *fname, const char *what,
+                            erpl_idoc::SegmentNames &names) {
+	auto probe = con.Query("SELECT * FROM " + from + " LIMIT 0");
+	if (probe->HasError()) {
+		throw BinderException("%s: cannot read the %s: %s", fname, what, DictErrorLine(probe->GetError()));
+	}
+	bool has_segdef = false;
+	for (auto &col : duckdb_compat::ResultNames(*probe)) {
+		has_segdef = has_segdef || StringUtil::CIEquals(col, "segdef");
+	}
+	auto result = con.Query("SELECT DISTINCT trim(CAST(segnam AS VARCHAR)), " +
+	                        std::string(has_segdef ? "trim(CAST(segdef AS VARCHAR))" : "NULL::VARCHAR") + " FROM " +
+	                        from);
+	if (result->HasError()) {
+		throw BinderException("%s: cannot read the %s: %s", fname, what, DictErrorLine(result->GetError()));
+	}
+	for (auto &row : duckdb_compat::FetchRows(*result)) {
+		if (row[0].IsNull()) {
+			continue;
+		}
+		auto segnam = row[0].ToString();
+		names.AddType(segnam);
+		if (!row[1].IsNull()) {
+			names.AddDefinition(row[1].ToString(), segnam);
+		}
+	}
+}
+
+inline erpl_idoc::SegmentNames LoadSegmentNames(ClientContext &context, const std::string &dict, const char *fname) {
+	Connection con(*context.db);
+	erpl_idoc::SegmentNames names;
+	AddSegmentNames(con, DictSource(dict), fname, "dictionary", names);
+	return names;
 }
 
 } // namespace duckdb
