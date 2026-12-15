@@ -80,6 +80,7 @@ struct Rules {
 	std::set<std::string> idoctyps, cimtyps;
 	std::unordered_map<std::string, vector<DictField>> dict;
 	std::unordered_map<std::string, vector<Gap>> gaps;
+	erpl_idoc::SegmentNames segment_names; // a record's SEGNAM may be a definition (SAP's file port)
 	erpl_idoc::TextEncoding encoding = erpl_idoc::TextEncoding::UTF8;
 };
 
@@ -179,6 +180,12 @@ shared_ptr<Rules> LoadRules(ClientContext &context, const Value &structure, cons
 			rules->gaps[s.segnam].push_back({0, 1000});
 		}
 	}
+	// segment definitions (E2EDK01005) from the structure's and the dictionary's segdef columns
+	Connection con(*context.db);
+	AddSegmentNames(con, "(" + SourceSql(structure, false, false) + ")", "sap_idoc_validate", "structure",
+	                rules->segment_names);
+	AddSegmentNames(con, "(" + SourceSql(dict, false, false) + ")", "sap_idoc_validate", "dictionary",
+	                rules->segment_names);
 	return rules;
 }
 
@@ -241,10 +248,12 @@ Ctl DecodeCtl(const std::string &rec, erpl_idoc::TextEncoding enc) {
 	return Ctl {f(1), f(2), f(9), f(10)};
 }
 
-Dat DecodeDat(const std::string &rec, erpl_idoc::TextEncoding enc) {
+// A segment definition in SEGNAM (E2EDK01005, as SAP's file port writes) is checked and reported as its type.
+Dat DecodeDat(const std::string &rec, const Rules &rules) {
+	auto enc = rules.encoding;
 	auto f = [&](idx_t i) { return erpl_idoc::DecodeText(GetFieldRaw(rec, EDI_DD40_FIELDS[i]), enc); };
 	Dat d;
-	d.segnam = RTrim(f(0));
+	d.segnam = rules.segment_names.Resolve(RTrim(f(0)));
 	d.mandt = RTrim(f(1));
 	d.docnum = RTrim(f(2));
 	d.segnum = TryInt(RTrim(f(3)));
@@ -727,7 +736,7 @@ void FilesScan(ClientContext &context, TableFunctionInput &data, DataChunk &outp
 		if (rec.is_control) {
 			l.idoc.ctl.push_back(DecodeCtl(rec.bytes, rules.encoding));
 		} else {
-			l.idoc.dat.push_back(DecodeDat(rec.bytes, rules.encoding));
+			l.idoc.dat.push_back(DecodeDat(rec.bytes, rules));
 		}
 		IdocConsume(l);
 	}
@@ -815,7 +824,7 @@ IdocInput ReadIdocRow(DataChunk &input, const IdocsBind &bind, idx_t row) {
 			}
 		} else if (type == "D" || type == "data") {
 			if (!erpl_idoc::IsControlRecord(rec)) {
-				idoc.dat.push_back(DecodeDat(rec, bind.rules->encoding));
+				idoc.dat.push_back(DecodeDat(rec, *bind.rules));
 			}
 		}
 	}

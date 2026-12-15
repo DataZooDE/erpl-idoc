@@ -22,12 +22,15 @@
 #   address.idoc           ADRMAS03, address master        address.dict.csv / address.structure.csv
 #   inbox/*.idoc           a folder of mixed IDoc files (every corpus type)
 #   sap_port_utf8.idoc     written by a Unicode SAP's file port (LF, segment-length records)
+#   sap_port_zmatmas05.idoc  a ZMATMAS05 IDoc as SAP's file port wrote it (segment definitions in SEGNAM)
+#   zmatmas05.dict.csv     its segment dictionary          zmatmas05.structure.csv
 #
 # Where each comes from in the repository: flight.idoc, flight_utf8.idoc, flight_latin1.idoc,
 # flight.xml, truncated.idoc -> test/fixtures/; flight.dict.csv -> test/fixtures/flight_dict.csv;
 # flight.structure.csv -> test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv;
 # pos/billing/address.* -> test/fixtures/idocs/{WPUBON01,ACC_BILLING02,ADRMAS03}.*;
-# sap_port_utf8.idoc -> test/fixtures/w43_utf8.idoc; inbox/ -> test/fixtures/idocs/*.idoc.
+# sap_port_utf8.idoc -> test/fixtures/w43_utf8.idoc; sap_port_zmatmas05.idoc, zmatmas05.* ->
+# test/fixtures/sap_port_zmatmas05.idoc, zmatmas05_dict.csv, zmatmas05.structure.csv; inbox/ -> test/fixtures/idocs/*.idoc.
 set -euo pipefail
 out="$1"
 mkdir -p "$out/inbox"
@@ -36,6 +39,9 @@ cp "$f/flight.idoc" "$f/flight_utf8.idoc" "$f/flight_latin1.idoc" "$f/flight.xml
 cp "$f/flight_dict.csv" "$out/flight.dict.csv"
 cp "$c/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv" "$out/flight.structure.csv"
 cp "$f/w43_utf8.idoc" "$out/sap_port_utf8.idoc"
+cp "$f/sap_port_zmatmas05.idoc" "$out/"
+cp "$f/zmatmas05_dict.csv" "$out/zmatmas05.dict.csv"
+cp "$f/zmatmas05.structure.csv" "$out/zmatmas05.structure.csv"
 for pair in "pos WPUBON01" "billing ACC_BILLING02" "address ADRMAS03"; do
     set -- $pair
     cp "$c/$2.idoc" "$out/$1.idoc"; cp "$c/$2.dict.csv" "$out/$1.dict.csv"; cp "$c/$2.structure.csv" "$out/$1.structure.csv"

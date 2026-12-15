@@ -28,7 +28,8 @@ using erpl_idoc::RTrim;
 
 struct ReadSegmentBindData : public TableFunctionData {
 	vector<std::string> files;
-	std::string segnam;
+	std::string segnam; // the segment type, also when a definition (E2...) was named
+	erpl_idoc::SegmentNames segment_names; // a record's SEGNAM may be a definition (SAP's file port)
 	bool has_framing_override = false;
 	Framing framing_override = Framing::FIXED;
 	bool lenient = false;
@@ -70,6 +71,10 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
 		}
 		bind->strict = p_strict->GetValue<bool>();
 	}
+
+	// A segment definition (E2EDK01005) names its segment type (E1EDK01), as in a file-port file.
+	bind->segment_names = LoadSegmentNames(context, dict, "sap_idoc_read_segment");
+	bind->segnam = bind->segment_names.Resolve(bind->segnam);
 
 	// Load the slicing rules for this segment from the dictionary relation. `decimals` is an optional
 	// dictionary column (SAP's own field list does not carry it); it scales DEC/CURR/QUAN when typed.
@@ -167,7 +172,8 @@ static void ReadSegmentScanInner(ClientContext &context, TableFunctionInput &dat
 		}
 		l.slicer.Reset(rec.bytes, bind.encoding);
 		auto segnam = l.slicer.Field(EDI_DD40_FIELDS[0], false, true);
-		if (segnam.size != bind.segnam.size() || memcmp(segnam.data, bind.segnam.data(), segnam.size) != 0) {
+		if ((segnam.size != bind.segnam.size() || memcmp(segnam.data, bind.segnam.data(), segnam.size) != 0) &&
+		    bind.segment_names.Resolve(std::string(segnam.data, segnam.size)) != bind.segnam) {
 			IdocConsume(l);
 			continue;
 		}
@@ -222,6 +228,7 @@ struct ReadFieldsBindData : public TableFunctionData {
 	bool with_filename = false;
 	erpl_idoc::TextEncoding encoding = erpl_idoc::TextEncoding::UTF8;
 	std::map<std::string, vector<TypedFieldRule>> fields_by_seg;
+	erpl_idoc::SegmentNames segment_names; // a record's SEGNAM may be a definition (SAP's file port)
 };
 
 static unique_ptr<FunctionData> ReadFieldsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -274,6 +281,7 @@ static unique_ptr<FunctionData> ReadFieldsBind(ClientContext &context, TableFunc
 		}
 		bind->fields_by_seg[seg].push_back(std::move(rule));
 	}
+	bind->segment_names = LoadSegmentNames(context, dict, "sap_idoc_read_fields");
 
 	names = {"document_key", "segnum", "psgnum", "hlevel", "segnam", "field_pos", "field_name", "datatype", "value"};
 	return_types = {LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::VARCHAR,
@@ -315,6 +323,11 @@ static void ReadFieldsScanInner(ClientContext &context, TableFunctionInput &data
 		auto segnam_cut = l.slicer.Field(EDI_DD40_FIELDS[0], false, true);
 		std::string segnam(segnam_cut.data, segnam_cut.size);
 		auto it = bind.fields_by_seg.find(segnam);
+		if (it == bind.fields_by_seg.end()) {
+			// a segment definition (E2EDK01005, as SAP's file port writes) is read and reported as its type
+			segnam = bind.segment_names.Resolve(segnam);
+			it = bind.fields_by_seg.find(segnam);
+		}
 		bool known = (it != bind.fields_by_seg.end());
 		if (!known && !bind.include_unknown) {
 			IdocConsume(l);

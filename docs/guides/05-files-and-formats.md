@@ -17,6 +17,33 @@ SELECT segnam, length(sdata) AS sdata_chars FROM sap_idoc_read('sap_port_utf8.id
 A short line from a file port is padded to the full record, which is what the missing tail of
 `SDATA` is. `framing := 'fixed' | 'lf' | 'crlf'` overrides the detection.
 
+## Segment type or segment definition
+
+SAP knows a segment under two names: its **type** (`E1EDK01`, `Z1MARAM`), which EDID4 stores and
+IDoc-XML uses, and its **definition** (`E2EDK01005`, `Z2MARAM000`). The definition is the type with
+its `1` turned into a `2`, plus a three-digit version, one for each release that changed the
+segment. SAP's file port writes the definition into `SEGNAM`.
+
+Every function that works from a dictionary reads a definition as its type and reports the type:
+`sap_idoc_read_fields`, `sap_idoc_read_segment`, `sap_idoc_decode`, `sap_idoc_decode_fields`,
+`sap_idoc_validate` and `sap_idoc_to_xml`. A file from a file port therefore reads like EDID4:
+
+```sql
+SELECT DISTINCT segnam FROM sap_idoc_read('sap_port_zmatmas05.idoc');          -- Z2MARAM000, Z2MAKTM000, ...
+SELECT segnum, segnam, value
+FROM sap_idoc_read_fields('sap_port_zmatmas05.idoc', 'zmatmas05.dict.csv')
+WHERE field_name = 'MAKTX';                                                     -- Z1MAKTM
+```
+
+A definition maps to its type in one of two ways:
+- by the dictionary's `segdef` column, which `sap_idoc_dictionary` and `sap_idoc_structure` fill;
+- by the naming rule, for a definition of another release (`E2EDK01004` with a dictionary that has
+  `E2EDK01005`), or for a dictionary without `segdef`. A later release only appends fields to a
+  segment, so the dictionary's fields slice the older record too; the fields it lacks read empty.
+
+`sap_idoc_read_segment` takes either name. `sap_idoc_read` and `sap_idoc_read_raw` use no
+dictionary, so they show `SEGNAM` as the file has it.
+
 ## Code pages
 
 `encoding` says how bytes become characters: `'utf-8'` (the default), `'latin-1'`, `'cp1252'` or

@@ -206,6 +206,9 @@ static unique_ptr<GlobalTableFunctionState> ToXmlInit(ClientContext &context, Ta
 	auto data = XmlReadWholeFile(context, bind.path);
 	auto parsed = erpl_idoc::ParseImageAuto(data);
 	auto rules = LoadDictRules(context, bind.dict);
+	// IDoc-XML names a segment by its type: a definition in SEGNAM (E2EDK01005, as SAP's file port
+	// writes) becomes its type (E1EDK01)
+	auto segment_names = LoadSegmentNames(context, bind.dict, "sap_idoc_to_xml");
 
 	std::map<int64_t, XmlIdoc> by_doc;
 	for (auto &rec : parsed.records) {
@@ -217,7 +220,8 @@ static unique_ptr<GlobalTableFunctionState> ToXmlInit(ClientContext &context, Ta
 			}
 		} else {
 			XmlSegment seg;
-			seg.segnam = erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec.bytes, erpl_idoc::EDI_DD40_FIELDS[0]));
+			seg.segnam = segment_names.Resolve(
+			    erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec.bytes, erpl_idoc::EDI_DD40_FIELDS[0])));
 			auto hl = erpl_idoc::RTrim(erpl_idoc::GetFieldRaw(rec.bytes, erpl_idoc::EDI_DD40_FIELDS[5]));
 			seg.hlevel = hl.empty() ? 1 : std::stoi(hl);
 			auto sdata = erpl_idoc::GetFieldRaw(rec.bytes, erpl_idoc::EDI_DD40_FIELDS[6]);

@@ -358,3 +358,36 @@ TEST_CASE("parsing never crashes on garbled / truncated input (NFR-7 fuzz)", "[i
 		REQUIRE_NOTHROW(SplitRecordsLenient(blob));    // bounds-safe
 	}
 }
+
+// ---- segment type or definition (idoc_segment_names.hpp) -------------------------------------
+#include "idoc_segment_names.hpp"
+
+TEST_CASE("SegmentTypeOfDefinition: SAP's naming rule", "[segdef]") {
+	REQUIRE(SegmentTypeOfDefinition("E2EDK01005") == "E1EDK01");
+	REQUIRE(SegmentTypeOfDefinition("Z2MARAM000") == "Z1MARAM");
+	REQUIRE(SegmentTypeOfDefinition("E2BPSBONEW001") == "E1BPSBONEW");
+	REQUIRE(SegmentTypeOfDefinition("/ABC/2SEG001") == "/ABC/1SEG");
+	// not shaped like a definition
+	REQUIRE(SegmentTypeOfDefinition("E1EDK01").empty());   // a type: no '2', no three-digit version
+	REQUIRE(SegmentTypeOfDefinition("E2EDK01").empty());   // no three-digit version
+	REQUIRE(SegmentTypeOfDefinition("E1EDK01005").empty()); // '1' where the '2' goes
+	REQUIRE(SegmentTypeOfDefinition("/ABC2SEG001").empty()); // namespace not closed
+	REQUIRE(SegmentTypeOfDefinition("E2").empty());
+	REQUIRE(SegmentTypeOfDefinition("").empty());
+}
+
+TEST_CASE("SegmentNames: a definition resolves to its type", "[segdef]") {
+	SegmentNames names;
+	names.AddType("E1EDK01");
+	names.AddDefinition("E2EDK01005", "E1EDK01");
+	names.AddType("Z1ODD");
+	names.AddDefinition("ZODDDEF", "Z1ODD"); // a dictionary may name any definition
+	REQUIRE(names.Resolve("E1EDK01") == "E1EDK01");
+	REQUIRE(names.Resolve("E2EDK01005") == "E1EDK01"); // the dictionary's own definition
+	REQUIRE(names.Resolve("E2EDK01004") == "E1EDK01"); // another release: by the naming rule
+	REQUIRE(names.Resolve("ZODDDEF") == "Z1ODD");
+	REQUIRE(names.Resolve("E2EDK02005") == "E2EDK02005"); // E1EDK02 is not in the dictionary: unknown
+	REQUIRE(names.Resolve("E1EDK02") == "E1EDK02");
+	REQUIRE(names.KnowsType("E1EDK01"));
+	REQUIRE_FALSE(names.KnowsType("E2EDK01005"));
+}
