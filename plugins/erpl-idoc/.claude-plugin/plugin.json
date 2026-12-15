@@ -1,7 +1,7 @@
 {
   "name": "erpl-idoc",
   "description": "SAP IDocs in DuckDB from SQL: skills and commands for the erpl_idoc extension — reading and searching IDoc files and archives, building outbound IDocs from business data, validating and repairing files SAP rejects, IDoc-XML and code pages, sending to SAP exactly once and monitoring status, and running it all as scheduled jobs.",
-  "version": "2026.12.10",
+  "version": "2026.12.15",
   "author": {
     "name": "DataZoo GmbH",
     "url": "https://github.com/DataZooDE"
