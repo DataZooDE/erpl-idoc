@@ -5,9 +5,10 @@ description: >
   'qrfc' | 'bgrfc', queue, confirm) and sap_idoc_send(path) to IDOC_INBOUND_ASYNCHRONOUS, unit IDs (tid) stored
   before sending and confirmed with sap_rfc_unit_confirm, resending after a crash; monitoring with
   sap_idoc_sap_filter(mestyp, since, exclusive, docnum_from, docnum_to) and sap_idoc_sap_control (EDIDC),
-  sap_idoc_sap_status (EDIDS, SAP's messages) and sap_idoc_sap_records (EDID4, batch_size), an incremental
-  watermark, finding your IDocs by ARCKEY, and what the status codes mean. Use when someone wants to push IDocs
-  into SAP, asks "did SAP post them?", "why is my IDoc in status 51?", "was it posted twice?", sees "has 2 control
+  sap_idoc_sap_status (EDIDS, SAP's messages) and sap_idoc_sap_records (EDID4, batch_size), qRFC queues with
+  sap_idoc_sap_queues (SMQR registration, units stuck in SMQ2), an incremental watermark, finding your IDocs by
+  ARCKEY, and what the status codes mean. Use when someone wants to push IDocs into SAP, asks "did SAP post
+  them?", "why is my IDoc in status 51?", "was it posted twice?", "sent by qRFC but no IDoc arrived", sees "has 2 control
   records, it needs exactly one", "give mestyp, since or a docnum range", or "Table Function with name
   sap_rfc_invoke_units does not exist". For building the file use erpl-idoc-build-outbound, for checking it
   erpl-idoc-validate-and-repair, for a scheduled job erpl-idoc-pipelines.
@@ -105,6 +106,20 @@ SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent));
 `unit := 'trfc'` needs no SAP configuration; `'qrfc'` takes `queue := '…'` and needs the queue registered in
 SMQR. A bgRFC unit is sent with `no_commit_check` automatically (`IDOC_INBOUND_ASYNCHRONOUS` commits itself).
 One file, IDs issued and confirmed in one go: `SELECT * FROM sap_idoc_send('flight.idoc', unit := 'trfc');`.
+
+**qRFC: an unregistered queue fails silently.** SAP runs an inbound queue only if SMQR (table QIWKTAB)
+registers it, by name or a generic entry (`WMS*`). Otherwise the send succeeds, the units wait in SMQ2 with
+state `READY`, and no IDoc is ever created. Check the queue before sending, and again if no IDoc arrives:
+
+```sql
+-- one row per queue (a name, or a pattern with '*'): registered, registration (the SMQR entry), units,
+-- state, error, first_unit, hint. A queue named exactly is reported also when it is empty.
+SELECT queue, registered, registration, units, state, hint FROM sap_idoc_sap_queues('WMS_1000');
+```
+
+`hint` is NULL when nothing is wrong. Otherwise it says *not registered for inbound processing (SMQR)*: register
+the queue, or use a name a registration covers; SMQ2 *activate* processes waiting units once. It may also say
+*stopped with SYSFAIL …* (fix `error`, then activate in SMQ2), *stopped by hand*, or *waits for a retry*.
 
 ## Monitor: what arrived, and its status (live)
 
@@ -204,6 +219,7 @@ exercised against SAP by this repository's tests.
 | Status 51 | the application refused the data | read the latest message (recipe above) |
 | Status 60 | the IDoc fails SAP's syntax check | `sap_idoc_validate` against the type's tree and dictionary |
 | Our ARCKEY has no row in EDIDC | not arrived yet, other `mestyp`, or watermark in the wrong time zone | poll again; check `mestyp`; watermark in SAP time |
+| Sent by qRFC, `status` confirmed, but no IDoc in EDIDC | the queue is not registered for inbound processing (SMQR): the units wait `READY` in SMQ2 | `sap_idoc_sap_queues('<queue>')`; register it in SMQR or activate it in SMQ2 |
 | Same ARCKEY twice in EDIDC | resent under a new ID, or after confirming | store IDs before sending; resend only unconfirmed units |
 | Bound error on a filter argument | a subquery inside `sap_idoc_sap_filter` | `SET VARIABLE` first, then `getvariable()` |
 

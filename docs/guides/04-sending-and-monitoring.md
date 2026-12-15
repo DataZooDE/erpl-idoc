@@ -66,6 +66,41 @@ SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent));
 `sap_idoc_send('file.idoc', unit := …)` sends a file in one call. It confirms each unit right away
 and issues the IDs itself, so it suits a sender that can tolerate the crash window.
 
+### qRFC: the queue must be registered
+
+`unit := 'qrfc', queue := '…'` keeps the IDocs of one queue in order: SAP runs its units one after
+the other. SAP runs an inbound queue only if it is **registered for inbound processing** (SMQR,
+table QIWKTAB), by its name or a generic entry such as `WMS*`. Otherwise its units wait in SMQ2 with
+state `READY` and SAP creates no IDoc. The send still succeeds, and nothing in SAP reports an
+error.
+
+`sap_idoc_sap_queues(queue)` reads the registrations and the units waiting (SMQ2, table TRFCQIN), for a
+queue name or a pattern with `*`. It returns one row per queue: `queue`, `registered`, `registration`
+(the SMQR entry that matches), `units`, `state` and `error` of the first unit, `first_unit`, and
+`hint`. A queue named exactly is reported also when it is empty, so check it before you send:
+
+```sql
+SELECT queue, registered, registration, units, state, hint FROM sap_idoc_sap_queues('WMS_1000');
+```
+
+```text
+CREATE OR REPLACE TABLE sent AS
+SELECT * FROM sap_idoc_send_records('outbound', unit := 'qrfc', queue := 'WMS_1000', confirm := false);
+```
+
+After the send, units that stay in the queue show the cause in `hint`:
+
+| `hint` says | what to do |
+|---|---|
+| *is not registered for inbound processing (SMQR)* | register the queue in SMQR, or send to a queue name that a registration covers. To process the waiting units once, activate the queue in SMQ2. |
+| *stopped with SYSFAIL / CPICERR …* | correct the cause in `error`, then activate the queue in SMQ2 |
+| *was stopped by hand* / *waits for a retry* | SMQ2 |
+| NULL | nothing to do: units in a registered queue are being processed |
+
+The pattern form lists every queue that has units, e.g. one queue per plant:
+`SELECT * FROM sap_idoc_sap_queues('WMS_*')`. erpl_idoc's own test sends into a registered queue
+and into an unregistered one on the a4h trial (`test/e2e/m26_qrfc.sh`).
+
 ## Monitoring: what arrived, and its status
 
 Three readers take one filter, `sap_idoc_sap_filter(mestyp, since, exclusive, docnum_from,

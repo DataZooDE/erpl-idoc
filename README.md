@@ -396,6 +396,7 @@ Both directions work on **one basic type per XML document**:
 | `sap_idoc_sap_control(filter)` | EDIDC: one row per IDoc, `upddat`/`updtim` typed |
 | `sap_idoc_sap_status(filter)` | EDIDS: the status history, `message` with SAP's variables filled in |
 | `sap_idoc_sap_records(filter [, batch_size])` | EDID4 in the shape of `sap_idoc_read_raw`, for the IDocs the filter selects, read `batch_size` IDocs per call (default 100; needs `/SAPDS/RFC_READ_TABLE2`) |
+| `sap_idoc_sap_queues(queue)` | qRFC inbound queues (SMQ2) for a name or a `*` pattern: `registered` (SMQR), `units` waiting, `state`, `error`, and a `hint`, e.g. that SAP keeps the units of an unregistered queue `READY` and creates no IDoc |
 
 ```sql
 COPY (SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'))) TO 'flight.dict.parquet';
@@ -478,6 +479,12 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   (`SEGLEN + 63`); `erpl_idoc` pads such lines. Widths count characters: in a Unicode SAP's UTF-8
   file, an umlaut is two bytes in one position, and such lines are read by character. A record
   exactly 524 or 1063 *bytes* wide stays byte-sliced.
+- SAP's file port writes a segment's **definition** into `SEGNAM` (`E2EDK01005`, `Z2MARAM000`), EDID4
+  and IDoc-XML its **type** (`E1EDK01`, `Z1MARAM`). Every function that works from a dictionary
+  (`sap_idoc_read_fields`, `_read_segment`, `_decode`, `_decode_fields`, `_validate`, `_to_xml`) reads a
+  definition as its type and reports the type; `sap_idoc_read`/`_read_raw` show `SEGNAM` as written.
+- qRFC units go nowhere if SAP has not registered the queue for inbound processing (SMQR): they wait
+  in SMQ2 and no IDoc is created. Check the queue with `sap_idoc_sap_queues`.
 - `document_key` restarts in every file: join on `(filename, document_key)`.
 - `COPY … TO 'out/sub/file.idoc'` does not create a missing `out/sub`, just as DuckDB's own `COPY`
   (`FORMAT csv`, `parquet`) does not: the error is `Cannot open file …`. Create it first (`mkdir -p`).
