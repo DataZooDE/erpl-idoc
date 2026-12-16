@@ -1,0 +1,206 @@
+# name: test/sql/idoc_query_arguments.test
+# description: a dictionary or structure argument that is a query runs as exactly one SELECT, never as
+#              further statements; erpl_idoc_query_arguments = false refuses it; the connections
+#              both settings are global only and follow lock_configuration (erpl-gateway R0 review)
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+statement ok
+CREATE TABLE dict_t AS SELECT * FROM read_csv_auto('test/fixtures/flight_dict.csv');
+
+statement ok
+CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+statement ok
+CREATE TABLE ext_dict AS SELECT * FROM read_csv_auto('test/fixtures/flight_ext_dict.csv');
+
+statement ok
+CREATE TABLE good AS
+SELECT 1 AS document_key, 0 AS record_index, 'C' AS record_type,
+       sap_idoc_encode_control({mandt: '001', direct: '2', idoctyp: 'FLIGHTBOOKING_CREATEFROMDAT01',
+                                cimtyp: 'ZFLBOOK01X', mestyp: 'FLIGHTBOOKING_CREATEFROMDAT'}) AS raw_record
+UNION ALL SELECT 1, 1, 'D', sap_idoc_encode_data_record('E1SBO_CRE', '001', 0, 1, 0, 1, '')
+UNION ALL SELECT 1, 2, 'D', sap_idoc_encode_data_record('E1BPSBONEW', '001', 0, 2, 1, 2,
+    sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+                            customerid: 42, class: 'Y', agencynum: 55, passname: 'X'}, 'ext_dict'))
+UNION ALL SELECT 1, 3, 'D', sap_idoc_encode_data_record('Z1ERPLBOOKX', '001', 0, 3, 2, 3,
+    sap_idoc_encode_segment('Z1ERPLBOOKX', {ticketref: 'T', fare: 12.5, paydate: DATE '2026-12-01'}, 'ext_dict'));
+
+query TT
+SELECT current_setting('erpl_idoc_query_arguments'), current_setting('erpl_idoc_inherit_states');
+----
+true	(empty)
+
+# --- a query argument still works, in a table function, a scalar function and a macro ----------
+
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t)') WHERE field_name = 'PASSNAME';
+----
+1
+
+query I
+SELECT length(sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, '(SELECT * FROM dict_t)'));
+----
+1000
+
+query I
+SELECT count(*) FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW',
+  'read_csv_auto(''test/fixtures/flight_dict.csv'')');
+----
+1
+
+# a trailing line comment ends with the argument, it does not swallow the SQL around it
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t) --') WHERE field_name = 'PASSNAME';
+----
+1
+
+query I
+SELECT count(*) FROM sap_idoc_validate('good', '(SELECT * FROM ''test/fixtures/flight_ext.structure.csv'')',
+  '(SELECT * FROM ext_dict)');
+----
+0
+
+# --- more than one statement is refused, and none of them runs ---------------------------------
+
+statement error
+SELECT * FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t); CREATE TABLE pwned1 AS SELECT 1; SELECT * FROM (SELECT 1)');
+----
+is not one query
+
+statement error
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, 'dict_t) t; CREATE TABLE pwned2 AS SELECT 1; SELECT * FROM (SELECT 1');
+----
+is not one query
+
+statement error
+SELECT count(*) FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW',
+  '(SELECT * FROM dict_t); CREATE MACRO main.pwned3() AS 42; SELECT * FROM (SELECT 1)');
+----
+is not one query
+
+statement error
+SELECT * FROM sap_idoc_validate('good', 'test/fixtures/flight_ext.structure.csv',
+  '(SELECT * FROM ext_dict); CREATE TABLE pwned4 AS SELECT 1; SELECT * FROM (SELECT 1)');
+----
+is not one query
+
+# a query that is not a SELECT is refused too
+statement error
+SELECT * FROM sap_idoc_decode_fields('recs', '(SELECT 1) t; DROP TABLE dict_t; --');
+----
+is not one query
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE 'pwned%';
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name = 'pwned3';
+----
+0
+
+query I
+SELECT count(*) FROM dict_t WHERE field_name = 'PASSNAME';
+----
+1
+
+# --- erpl_idoc_query_arguments = false refuses every query argument ----------------------------
+
+# both settings hold for the whole database: SET SESSION is refused
+statement error
+SET SESSION erpl_idoc_query_arguments = false;
+----
+use SET GLOBAL
+
+statement error
+SET SESSION erpl_idoc_inherit_states = 'quack_session';
+----
+use SET GLOBAL
+
+statement ok
+SET erpl_idoc_query_arguments = false;
+
+# a plain SET is global: another connection sees it
+statement ok con2
+SELECT 1;
+
+query I con2
+SELECT current_setting('erpl_idoc_query_arguments');
+----
+false
+
+statement error con2
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t)');
+----
+erpl_idoc_query_arguments is false
+
+statement error
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t)');
+----
+erpl_idoc_query_arguments is false
+
+statement error
+SELECT length(sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, '(SELECT * FROM dict_t)'));
+----
+erpl_idoc_query_arguments is false
+
+statement error
+SELECT count(*) FROM sap_idoc_validate('good', 'test/fixtures/flight_ext.structure.csv', '(SELECT * FROM ext_dict)');
+----
+erpl_idoc_query_arguments is false
+
+# a table name and a file still work
+query II
+SELECT
+  (SELECT count(*) FROM sap_idoc_decode_fields('recs', 'dict_t') WHERE field_name = 'PASSNAME'),
+  (SELECT count(*) FROM sap_idoc_decode_fields('recs', 'test/fixtures/flight_dict.csv') WHERE field_name = 'PASSNAME');
+----
+1	1
+
+statement ok
+RESET erpl_idoc_query_arguments;
+
+# --- erpl_idoc_inherit_states ----------------------------------------------------------------
+
+# erpl_idoc_inherit_states takes a list of keys; keys the caller has no state under are skipped
+statement ok
+SET erpl_idoc_inherit_states = ' quack_session , no_such_key,';
+
+query I
+SELECT count(*) FROM sap_idoc_read_segment('test/fixtures/flight.idoc', 'E1BPSBONEW', 'dict_t');
+----
+1
+
+statement ok
+RESET erpl_idoc_inherit_states;
+
+# --- lock_configuration freezes both ----------------------------------------------------------
+
+statement ok
+SET GLOBAL erpl_idoc_query_arguments = false;
+
+statement ok
+SET lock_configuration = true;
+
+statement error
+SET erpl_idoc_query_arguments = true;
+----
+configuration has been locked
+
+statement error
+RESET erpl_idoc_query_arguments;
+----
+configuration has been locked
+
+statement error
+SET erpl_idoc_inherit_states = 'quack_session';
+----
+configuration has been locked
+
+statement error
+SELECT count(*) FROM sap_idoc_decode_fields('recs', '(SELECT * FROM dict_t)');
+----
+erpl_idoc_query_arguments is false

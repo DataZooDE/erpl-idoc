@@ -10,6 +10,7 @@
 // Both use the file readers' own rules (idoc_typed_rules.hpp, GetFieldRaw, DecodeText), so a
 // record decodes the same whether it came from a file, EDID4 or a SQL encoder. The dictionary
 // is read once, at bind time.
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -42,9 +43,10 @@ using erpl_idoc::GetFieldRaw;
 std::map<std::string, vector<TypedFieldRule>> LoadRules(ClientContext &context, const std::string &fname,
                                                        const std::string &dict, const std::string &segnam,
                                                        bool typed) {
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	std::string decimals_expr = "NULL";
-	auto probe = con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0");
+	auto probe = con.Query("SELECT * FROM " + DictSource(context, dict) + " LIMIT 0");
 	if (probe->HasError()) {
 		throw BinderException("%s: failed to read dictionary: %s", fname, DictErrorLine(probe->GetError()));
 	}
@@ -55,7 +57,7 @@ std::map<std::string, vector<TypedFieldRule>> LoadRules(ClientContext &context, 
 	}
 	auto where = segnam.empty() ? std::string() : " WHERE upper(segnam) = '" + DictSqlEscape(segnam) + "'";
 	auto result = con.Query("SELECT segnam, field_pos, field_name, \"offset\", length, datatype, " + decimals_expr +
-	                        " FROM " + DictSource(dict) + where + " ORDER BY segnam, field_pos");
+	                        " FROM " + DictSource(context, dict) + where + " ORDER BY segnam, field_pos");
 	if (result->HasError()) {
 		throw BinderException("%s: failed to read dictionary: %s", fname, DictErrorLine(result->GetError()));
 	}

@@ -28,7 +28,7 @@ inline bool EndsWithCI(const std::string &s, const char *suffix) {
 	return s.size() >= n && StringUtil::CIEquals(s.substr(s.size() - n), suffix);
 }
 
-inline std::string SourceSql(const Value &src, bool records, bool filename) {
+inline std::string SourceSql(ClientContext &context, const Value &src, bool records, bool filename) {
 	const std::string raw_opts = filename ? ", filename := true)" : ")";
 	if (src.type().id() == LogicalTypeId::LIST) {
 		if (!records) {
@@ -54,7 +54,7 @@ inline std::string SourceSql(const Value &src, bool records, bool filename) {
 	     EndsWithCI(s, ".idoc") || EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat"))) {
 		return "SELECT * FROM sap_idoc_read_raw(" + q + raw_opts;
 	}
-	return "SELECT * FROM " + DictSource(s);
+	return "SELECT * FROM " + DictSource(context, s);
 }
 
 

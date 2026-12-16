@@ -39,6 +39,16 @@ static void OnSplitThreads(ClientContext &, SetScope, Value &parameter) {
 	}
 }
 
+// erpl_idoc_query_arguments and erpl_idoc_inherit_states are host policy: one value for the whole
+// database, set before the host hands out connections (and then frozen with lock_configuration,
+// which DuckDB checks before any SET or RESET reaches this callback).
+static void OnGlobalOnly(ClientContext &, SetScope scope, Value &) {
+	if (scope == SetScope::SESSION) {
+		throw InvalidInputException("this erpl_idoc setting holds for the whole database: use SET GLOBAL (or plain "
+		                            "SET), not SET SESSION");
+	}
+}
+
 static void RegisterConfiguration(DatabaseInstance &instance) {
 	auto &config = DBConfig::GetConfig(instance);
 	config.AddExtensionOption("erpl_telemetry_enabled",
@@ -58,6 +68,17 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	                          "At most this many threads read the ranges of a split IDoc file (0 = all of DuckDB's "
 	                          "threads); each thread of an order-keeping COPY or CREATE TABLE AS buffers its rows.",
 	                          LogicalTypeId::BIGINT, Value::BIGINT(8), OnSplitThreads);
+	config.AddExtensionOption("erpl_idoc_query_arguments",
+	                          "Allow a dictionary or structure argument to be a query, e.g. '(SELECT * FROM my_dict "
+	                          "WHERE ...)' (it must be exactly one SELECT); false refuses it, for a host that passes "
+	                          "arguments its users typed.",
+	                          LogicalTypeId::BOOLEAN, Value::BOOLEAN(true), OnGlobalOnly, SetScope::GLOBAL);
+	config.AddExtensionOption("erpl_idoc_inherit_states",
+	                          "Comma-separated ClientContextState keys that the connections erpl_idoc opens for itself "
+	                          "(dictionary reads, sap_idoc_sap_records' EDID4 batches) take over from the caller's "
+	                          "connection, for a host that judges calls by them; empty = none. A key the caller has no "
+	                          "state under is skipped.",
+	                          LogicalTypeId::VARCHAR, Value(""), OnGlobalOnly, SetScope::GLOBAL);
 }
 
 // Minimal M0 smoke function: proves the extension loads and registers.

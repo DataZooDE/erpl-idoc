@@ -1,3 +1,4 @@
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
@@ -54,10 +55,11 @@ struct IdocWriteBindData : public TableFunctionData {
 };
 
 static std::unordered_map<std::string, size_t> LoadSegmentLengths(ClientContext &context, const std::string &dict) {
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	auto res = con.Query("SELECT upper(trim(CAST(segnam AS VARCHAR))), max(CAST(\"offset\" AS BIGINT) + "
 	                     "CAST(\"length\" AS BIGINT)) FROM " +
-	                     DictSource(dict) + " GROUP BY 1");
+	                     DictSource(context, dict) + " GROUP BY 1");
 	if (res->HasError()) {
 		throw BinderException("COPY (FORMAT sap_idoc): cannot read dictionary '%s': %s", dict, DictErrorLine(res->GetError()));
 	}
