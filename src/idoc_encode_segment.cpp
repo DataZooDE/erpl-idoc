@@ -15,6 +15,7 @@
 // A value that does not fit is refused, never truncated: a cut amount or name is
 // wrong data SAP would accept. Segment and dictionary are constant per call site, so
 // the dictionary is read once, at bind time.
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/error_data.hpp"
 #include <cmath>
@@ -118,9 +119,10 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 		throw BinderException("sap_idoc_encode_segment: values must be a STRUCT, e.g. {airlineid: 'LH'}");
 	}
 
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	// `decimals` is optional in a dictionary (older or hand-written ones lack it).
-	auto probe = con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0");
+	auto probe = con.Query("SELECT * FROM " + DictSource(context, dict) + " LIMIT 0");
 	if (probe->HasError()) {
 		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + DictErrorLine(probe->GetError()));
 	}
@@ -131,7 +133,7 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 		}
 	}
 	auto result = con.Query("SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " +
-	                        DictSource(dict) + " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) +
+	                        DictSource(context, dict) + " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) +
 	                        "') ORDER BY field_pos");
 	if (result->HasError()) {
 		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + DictErrorLine(result->GetError()));

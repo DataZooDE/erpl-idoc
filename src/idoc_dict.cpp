@@ -1,3 +1,4 @@
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -50,8 +51,9 @@ static std::string ToStr(const Value &v) {
 }
 
 static DictResult QueryDict(ClientContext &context, const std::string &dict) {
-	Connection con(*context.db);
-	auto res = con.Query("SELECT * FROM " + DictSource(dict));
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
+	auto res = con.Query("SELECT * FROM " + DictSource(context, dict));
 	if (res->HasError()) {
 		throw BinderException("failed to read dictionary: " + DictErrorLine(res->GetError()));
 	}

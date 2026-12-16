@@ -1,3 +1,4 @@
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/file_open_flags.hpp"
@@ -50,8 +51,9 @@ struct FieldRule {
 };
 // Load dictionary rules grouped by segment, ordered by field_pos.
 static std::map<std::string, vector<FieldRule>> LoadDictRules(ClientContext &context, const std::string &dict) {
-	Connection con(*context.db);
-	auto res = con.Query("SELECT segnam, field_name, \"offset\", length FROM " + DictSource(dict) +
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
+	auto res = con.Query("SELECT segnam, field_name, \"offset\", length FROM " + DictSource(context, dict) +
 	                     " ORDER BY segnam, field_pos");
 	if (res->HasError()) {
 		throw BinderException("failed to read dictionary: " + DictErrorLine(res->GetError()));

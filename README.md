@@ -182,8 +182,10 @@ An argument that names a dictionary, a structure or a table of records is a **fi
 in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (in any case) -- or, for records, `.idoc`,
 `.txt`, `.dat`, a glob, or any path with a directory (`./po.edi`) -- and otherwise a **table or
 view** name. A name that is neither is refused, never run as SQL. A dictionary or structure argument
-may also be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`: that is run as written, so pass
-only SQL you wrote yourself, never a value a user typed.
+may also be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`: it must be exactly one `SELECT`
+(anything after a `;` is refused, never run), and it runs as written, so pass only SQL you wrote
+yourself. A host that passes arguments its users typed sets `erpl_idoc_query_arguments = false`, which
+refuses every query argument.
 
 ### Reading
 
@@ -493,6 +495,17 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
 - A large file is read by up to `erpl_idoc_split_threads` threads (8; `0` = all of DuckDB's),
   in ranges of `erpl_idoc_split_size` (`'32MiB'`; `'0'` = one thread per file). Every thread of an
   order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
+- Dictionaries, structures and `sap_idoc_sap_records`' EDID4 batches are read on a connection
+  erpl_idoc opens for itself, with your session's settings. A host that tells callers apart by
+  `ClientContextState` entries on their connection (a guard, an audit) lists their keys in
+  `erpl_idoc_inherit_states` (`'key1,key2'`); those entries of the caller are then shared with that
+  connection. A key the caller has no entry under is skipped, without an error. The entries'
+  callbacks run for that connection's queries too, all inside the caller's statement: after the
+  caller's `QueryBegin`, per query of that connection `TransactionBegin`, `QueryBegin`,
+  `TransactionCommit` (or `TransactionRollback`), `QueryEnd` (in this order on DuckDB 1.x; one to three queries per dictionary
+  read, one per EDID4 batch, from worker threads, possibly at the same time), and on every DuckDB line all
+  of them before the caller's `QueryEnd`. `erpl_idoc_query_arguments` and `erpl_idoc_inherit_states` hold for the whole
+  database (`SET SESSION` is refused) and follow `lock_configuration`.
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.
 

@@ -378,6 +378,7 @@ FunctionDescription MacroDoc(string description, vector<string> examples) {
 namespace {
 
 void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &context = state.GetContext();
 	for (idx_t row = 0; row < args.size(); row++) {
 		auto src = args.data[0].GetValue(row);
 		if (src.IsNull()) {
@@ -388,7 +389,7 @@ void SourceSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 		               BooleanValue::Get(args.data[1].GetValue(row));
 		bool filename = args.ColumnCount() > 2 && !args.data[2].GetValue(row).IsNull() &&
 		                BooleanValue::Get(args.data[2].GetValue(row));
-		result.SetValue(row, Value(SourceSql(src, records, filename)));
+		result.SetValue(row, Value(SourceSql(context, src, records, filename)));
 	}
 	if (args.size() == 1) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);

@@ -9,7 +9,9 @@
 #include "duckdb/main/connection.hpp"
 
 #include "duckdb_compat.hpp"
+#include "idoc_child_connection.hpp"
 #include "idoc_segment_names.hpp"
+#include "idoc_setting.hpp"
 
 #include <cctype>
 #include <string>
@@ -47,12 +49,39 @@ inline bool DictIsSafeIdentifier(const std::string &s) {
 	return true;
 }
 
+// A dictionary or structure argument that is a query ('(SELECT * FROM my_dict WHERE ...)', or anything
+// else with a '('). It is refused when erpl_idoc_query_arguments is false; otherwise it must make
+// exactly one SELECT, and it is returned as one parenthesised subquery, so that it stays one
+// relation wherever the SQL around it puts it (a ';' or an unbalanced ')' cannot end it, a trailing
+// '--' comment ends at the line break).
+inline std::string DictQuerySource(ClientContext &context, const std::string &dict) {
+	auto allowed = IdocSetting(context, "erpl_idoc_query_arguments");
+	if (!allowed.IsNull() && !BooleanValue::Get(allowed.DefaultCastAs(LogicalType::BOOLEAN))) {
+		throw BinderException("'%s' is a query, and erpl_idoc_query_arguments is false: give a file or a "
+		                      "table/view name",
+		                      dict);
+	}
+	auto wrapped = "(SELECT * FROM " + dict + "\n)";
+	vector<unique_ptr<SQLStatement>> statements;
+	try {
+		statements = duckdb_compat::ParseStatements(context, "SELECT * FROM " + wrapped);
+	} catch (std::exception &e) {
+		throw BinderException("'%s' is not one query: %s", dict, DictErrorLine(ErrorData(e).RawMessage()));
+	}
+	if (statements.size() != 1 || statements[0]->type != StatementType::SELECT_STATEMENT) {
+		throw BinderException("'%s' is not one query: a dictionary or structure query must be exactly one "
+		                      "SELECT",
+		                      dict);
+	}
+	return wrapped;
+}
+
 // Turn a dictionary (or any table-shaped) source into a SQL FROM expression -- the one rule every
 // erpl_idoc function follows: a file by its extension, in any case (.csv, .csv.gz, .tsv, .parquet,
-// .json); a relation expression (contains '(') as trusted SQL; another path (with / or \) as CSV;
-// else a table or view name, which must be an identifier. File paths become quoted-literal reader
-// calls (injection-safe).
-inline std::string DictSource(const std::string &dict) {
+// .json); a query (contains '(') as one checked subquery (DictQuerySource); another path (with / or
+// \) as CSV; else a table or view name, which must be an identifier. File paths become quoted-literal
+// reader calls (injection-safe).
+inline std::string DictSource(ClientContext &context, const std::string &dict) {
 	auto ends_with = [&](const char *suf) {
 		std::string s(suf);
 		return dict.size() >= s.size() && StringUtil::CIEquals(dict.substr(dict.size() - s.size()), s);
@@ -67,7 +96,7 @@ inline std::string DictSource(const std::string &dict) {
 		return "read_json_auto('" + DictSqlEscape(dict) + "')";
 	}
 	if (dict.find('(') != std::string::npos) {
-		return dict; // explicit relation expression — trusted SQL
+		return DictQuerySource(context, dict);
 	}
 	if (dict.find('/') != std::string::npos || dict.find('\\') != std::string::npos) {
 		return "read_csv_auto('" + DictSqlEscape(dict) + "')"; // path without a known extension
@@ -111,9 +140,9 @@ inline void AddSegmentNames(Connection &con, const std::string &from, const char
 }
 
 inline erpl_idoc::SegmentNames LoadSegmentNames(ClientContext &context, const std::string &dict, const char *fname) {
-	Connection con(*context.db);
+	auto con = IdocChildConnection(context);
 	erpl_idoc::SegmentNames names;
-	AddSegmentNames(con, DictSource(dict), fname, "dictionary", names);
+	AddSegmentNames(*con, DictSource(context, dict), fname, "dictionary", names);
 	return names;
 }
 

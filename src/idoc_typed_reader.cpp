@@ -1,3 +1,4 @@
+#include "idoc_child_connection.hpp"
 #include "idoc_typed_rules.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/connection.hpp"
@@ -78,9 +79,10 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
 
 	// Load the slicing rules for this segment from the dictionary relation. `decimals` is an optional
 	// dictionary column (SAP's own field list does not carry it); it scales DEC/CURR/QUAN when typed.
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	string decimals_expr = "NULL";
-	auto probe = bind->typed ? con.Query("SELECT * FROM " + DictSource(dict) + " LIMIT 0") : nullptr;
+	auto probe = bind->typed ? con.Query("SELECT * FROM " + DictSource(context, dict) + " LIMIT 0") : nullptr;
 	if (probe && !probe->HasError()) {
 		for (auto &col : duckdb_compat::ResultNames(*probe)) {
 			if (UpperAscii(col) == "DECIMALS") {
@@ -89,7 +91,7 @@ static unique_ptr<FunctionData> ReadSegmentBind(ClientContext &context, TableFun
 			}
 		}
 	}
-	auto query = "SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " + DictSource(dict) +
+	auto query = "SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " + DictSource(context, dict) +
 	             " WHERE upper(segnam) = '" + DictSqlEscape(bind->segnam) + "' ORDER BY field_pos";
 	auto result = con.Query(query);
 	if (result->HasError()) {
@@ -257,9 +259,10 @@ static unique_ptr<FunctionData> ReadFieldsBind(ClientContext &context, TableFunc
 	}
 
 	// Load slicing rules for ALL segments once, grouped by segment name.
-	auto query = "SELECT segnam, field_pos, field_name, \"offset\", length, datatype FROM " + DictSource(dict) +
+	auto query = "SELECT segnam, field_pos, field_name, \"offset\", length, datatype FROM " + DictSource(context, dict) +
 	             " ORDER BY segnam, field_pos";
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	auto result = con.Query(query);
 	if (result->HasError()) {
 		throw BinderException("sap_idoc_read_fields: failed to read dictionary: " + DictErrorLine(result->GetError()));

@@ -4,8 +4,9 @@
 //
 // sap_rfc_invoke takes its arguments as constants at bind time, so a macro cannot call it once
 // per batch. This in-out function takes the IDoc numbers (from sap_idoc_sap_control) as its input
-// table and runs each batch's call on a connection of its own, which sees the same database,
-// secrets and session settings. A batch names its IDocs (DOCNUM IN (...)), not a range: input
+// table and runs each batch's call on a connection of its own (IdocChildConnection), which sees the
+// same database, secrets and session settings, and the caller's states that erpl_idoc_inherit_states
+// names. A batch names its IDocs (DOCNUM IN (...)), not a range: input
 // split across threads gives each thread IDoc numbers that interleave with another's.
 
 #include "duckdb.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 
 #include "duckdb_compat.hpp"
+#include "idoc_child_connection.hpp"
 #include "idoc_doc.hpp"
 #include "idoc_functions.hpp"
 #include "idoc_sap_options.hpp"
@@ -74,9 +76,7 @@ void FetchBatch(ClientContext &context, Edid4Local &l, idx_t count) {
 		return;
 	}
 	if (!l.con) {
-		l.con = make_uniq<Connection>(*context.db);
-		// the caller's session settings (backend, trace, read-table options) apply to the batches too
-		l.con->context->config.user_settings = context.config.user_settings;
+		l.con = IdocChildConnection(context);
 	}
 	auto lines = erpl_idoc::Edid4OptionLines(l.pending, count);
 	std::string options;

@@ -12,6 +12,7 @@
 // The rules, their rows and their messages are exactly those of the macro, including how it
 // treats NULLs; test/sql/idoc_validate_differential.test holds the macro and compares.
 
+#include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
@@ -85,7 +86,8 @@ struct Rules {
 };
 
 std::vector<std::vector<Value>> QueryRows(ClientContext &context, const std::string &sql, const char *what) {
-	Connection con(*context.db);
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
 	auto result = con.Query(sql);
 	if (result->HasError()) {
 		throw BinderException("sap_idoc_validate: cannot read the %s: %s", what, DictErrorLine(result->GetError()));
@@ -106,7 +108,7 @@ shared_ptr<Rules> LoadRules(ClientContext &context, const Value &structure, cons
 	                           "SELECT segnam, coalesce(parseg, ''), CAST(hlevel AS INTEGER), CAST(mandatory AS BOOLEAN), "
 	                           "CAST(occmin AS BIGINT), CAST(occmax AS BIGINT), coalesce(idoctyp, ''), "
 	                           "coalesce(cimtyp, '') FROM (" +
-	                               SourceSql(structure, false, false) + ")",
+	                               SourceSql(context, structure, false, false) + ")",
 	                           "structure")) {
 		if (row[0].IsNull()) {
 			continue; // joins nothing in the macro either
@@ -132,7 +134,7 @@ shared_ptr<Rules> LoadRules(ClientContext &context, const Value &structure, cons
 	for (auto &row : QueryRows(context,
 	                           "SELECT d.segnam, d.field_name, CAST(d.\"offset\" AS INTEGER), CAST(d.length AS INTEGER), "
 	                           "upper(coalesce(d.datatype, '')), TRY_CAST(d.decimals AS INTEGER) FROM (" +
-	                               SourceSql(dict, false, false) +
+	                               SourceSql(context, dict, false, false) +
 	                               " UNION ALL BY NAME SELECT NULL::INTEGER AS decimals WHERE false) d",
 	                           "dictionary")) {
 		if (row[0].IsNull()) {
@@ -181,10 +183,11 @@ shared_ptr<Rules> LoadRules(ClientContext &context, const Value &structure, cons
 		}
 	}
 	// segment definitions (E2EDK01005) from the structure's and the dictionary's segdef columns
-	Connection con(*context.db);
-	AddSegmentNames(con, "(" + SourceSql(structure, false, false) + ")", "sap_idoc_validate", "structure",
+	auto child_con = IdocChildConnection(context);
+	auto &con = *child_con;
+	AddSegmentNames(con, "(" + SourceSql(context, structure, false, false) + ")", "sap_idoc_validate", "structure",
 	                rules->segment_names);
-	AddSegmentNames(con, "(" + SourceSql(dict, false, false) + ")", "sap_idoc_validate", "dictionary",
+	AddSegmentNames(con, "(" + SourceSql(context, dict, false, false) + ")", "sap_idoc_validate", "dictionary",
 	                rules->segment_names);
 	return rules;
 }
@@ -889,7 +892,7 @@ unique_ptr<TableRef> ValidateBindReplace(ClientContext &context, TableFunctionBi
 		encoding = p->ToString();
 	}
 	auto args = ", " + Literal(input.inputs[1]) + ", " + Literal(input.inputs[2]) + ", encoding := " + SqlQuote(encoding);
-	auto source = SourceSql(rel, true, true);
+	auto source = SourceSql(context, rel, true, true);
 	std::string sql;
 	if (rel.type().id() == LogicalTypeId::LIST || StringUtil::StartsWith(source, "SELECT * FROM sap_idoc_read_raw(")) {
 		sql = "SELECT * FROM __erpl_idoc_validate_files(" + Literal(rel) + args + ")";

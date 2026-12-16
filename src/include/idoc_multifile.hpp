@@ -12,6 +12,7 @@
 #include "idoc_format.hpp"
 #include "idoc_xml.hpp"
 #include "idoc_slice.hpp"
+#include "idoc_setting.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -158,19 +159,7 @@ inline vector<column_t> IdocProjection(const TableFunctionInitInput &input, idx_
 }
 
 // The setting erpl_idoc_split_size: a file of at least twice this size is read by several threads
-// in ranges of about this size (0 = never split). The key is a string before DuckDB 2.0, an
-// Identifier after.
-namespace idoc_detail {
-template <class C>
-auto Setting(C &context, const std::string &key, Value &v, int) -> decltype(context.TryGetCurrentSetting(key, v)) {
-	return context.TryGetCurrentSetting(key, v);
-}
-template <class C>
-auto Setting(C &context, const std::string &key, Value &v, long)
-    -> decltype(context.TryGetCurrentSetting(duckdb_compat::IdentifierType(key), v)) {
-	return context.TryGetCurrentSetting(duckdb_compat::IdentifierType(key), v);
-}
-} // namespace idoc_detail
+// in ranges of about this size (0 = never split); read with idoc_detail::Setting (idoc_setting.hpp).
 
 // A size as DuckDB's memory_limit takes it: bytes, or a number with kB/MB/GB/TB (powers of 1000) or
 // KiB/MiB/GiB/TiB (powers of 1024); '0' is zero.
