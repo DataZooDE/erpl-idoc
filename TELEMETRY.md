@@ -16,12 +16,18 @@ leaves the machine** (the opt-out is enforced at the transport, not just at the
 call sites):
 
 ```sql
-SET erpl_telemetry_enabled = false;   -- DuckDB setting (per session)
+SET erpl_telemetry_enabled = false;   -- DuckDB setting, acts on the whole process
 ```
 
 ```bash
 export DATAZOO_DISABLE_TELEMETRY=1     # environment (1|true|yes)
 ```
+
+The telemetry client is one per process and shared by every DuckDB connection and database in
+it. `SET erpl_telemetry_enabled = false` therefore switches it off for all of them, whether it is
+set with `SET`, `SET GLOBAL` or `SET SESSION`, and `SET erpl_telemetry_key` likewise changes the
+key for the whole process. To keep it off from the first event on (`extension_loaded` is sent
+when the extension loads, before any `SET` can run), use the environment variable.
 
 ## The guarantee: bounded, enumerated, non-PII
 
@@ -33,7 +39,7 @@ We **never** send: IDoc file paths or names, IDoc contents, control-record or
 segment field values, message/basic types, dictionary contents, segment or
 field names, SQL text, row/result data, or any error messages. The only
 free-form identifier we emit is the DuckDB **function name** of an `erpl_idoc`
-table function (a fixed, code-defined string such as `sap_idoc_read`), never any
+function (a fixed, code-defined string such as `sap_idoc_read`), never any
 argument passed to it.
 
 The instrumentation is a single call at each function's **bind** site (not on
@@ -55,7 +61,7 @@ pseudonymous** identifier, not tied to any personal data.
 | Event | When | Properties (beyond the envelope) |
 |---|---|---|
 | `extension_loaded` | the `erpl_idoc` extension loads | — |
-| `function_executed` | an `erpl_idoc` table function is bound — **aggregated** per function per session (not per row) | `function_name`, `call_count`, `duration_ms_p50` |
+| `function_executed` | an instrumented `erpl_idoc` function is bound — **aggregated** per function per process (not per row) | `function_name`, `call_count`, `duration_ms_p50` |
 
 This repository emits **no** `feature_used` and **no** `$exception` events — it
 associates only the `deployment` group and records the two events above.
@@ -66,8 +72,9 @@ associates only the `deployment` group and records the two events above.
 
 `sap_idoc_read`, `sap_idoc_read_control`, `sap_idoc_read_raw`,
 `sap_idoc_read_segment`, `sap_idoc_read_fields`, `sap_idoc_read_xml`,
+`sap_idoc_decode`, `sap_idoc_decode_fields`, `sap_idoc_validate`,
 `sap_idoc_to_xml`, `sap_idoc_xml_to_records`, `sap_idoc_dict_offsets`,
-`sap_idoc_dict_validate`.
+`sap_idoc_dict_validate`. The other functions record nothing.
 
 ## Enterprise / account analytics
 
@@ -80,6 +87,6 @@ license key, so this is not active here.
 
 DuckDB function calls are recorded via `RecordFunctionCall(function_name)`, which
 aggregates in-process into a single `function_executed` event per function per
-session (carrying `call_count` and `duration_ms_p50`). This is never done on a
+process (carrying `call_count` and `duration_ms_p50`). This is never done on a
 per-row path, so a million-row read produces O(1) telemetry rows, not a
 firehose.
