@@ -1,0 +1,128 @@
+# name: test/sql/idoc_decode_query_with_slash.test
+# description: a records argument that is a query (it starts with '(' or ends with ')') is read as a
+#              query even when its text holds a '/' (a path inside it, a division, a string); table and
+#              view names, file paths, globs and './' paths keep working
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# flight.idoc, read by hand: one E1SBO_CRE (2 fields) and one E1BPSBONEW (10 fields) = 12 field rows;
+# E1BPSBONEW holds AIRLINEID 'LH', CONNECTID '0400', FLIGHTDATE '20260715', PASSNAME 'MUELLER'.
+
+statement ok
+CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+statement ok
+CREATE VIEW recs_v AS SELECT * FROM recs;
+
+# --- a query whose text holds a '/' ---------------------------------------------------------------
+
+# a path inside the query
+query T
+SELECT value FROM sap_idoc_decode_fields('(SELECT * FROM sap_idoc_read_raw(''test/fixtures/flight.idoc''))',
+                                         'test/fixtures/flight_dict.csv')
+WHERE field_name = 'PASSNAME';
+----
+MUELLER
+
+# leading blanks before the '('
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('  (SELECT * FROM sap_idoc_read_raw(''test/fixtures/flight.idoc''))',
+                                            'test/fixtures/flight_dict.csv');
+----
+12
+
+# a relation expression without the outer parentheses (it ends with ')')
+query T
+SELECT value FROM sap_idoc_decode_fields('sap_idoc_read_raw(''test/fixtures/flight.idoc'')',
+                                         'test/fixtures/flight_dict.csv')
+WHERE field_name = 'FLIGHTDATE';
+----
+20260715
+
+# a division: record_index 1 is E1SBO_CRE, so only the 10 fields of E1BPSBONEW are left
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('(SELECT * FROM recs WHERE record_index / 2 >= 1)',
+                                            'test/fixtures/flight_dict.csv');
+----
+10
+
+# a '/' in a string literal
+query T
+SELECT value FROM sap_idoc_decode_fields('(SELECT *, ''a/b'' AS tag FROM recs)', 'test/fixtures/flight_dict.csv')
+WHERE field_name = 'CONNECTID';
+----
+0400
+
+# ... and the query's own columns pass through
+query T
+SELECT DISTINCT tag FROM sap_idoc_decode_fields('(SELECT *, ''a/b'' AS tag FROM recs)', 'test/fixtures/flight_dict.csv');
+----
+a/b
+
+# the same rule in sap_idoc_validate: flight.idoc validates clean ...
+query I
+SELECT count(*) FROM sap_idoc_validate('(SELECT * FROM sap_idoc_read_raw(''test/fixtures/flight.idoc''))',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+----
+0
+
+# ... and without its E1SBO_CRE (record_index 1), the parent of E1BPSBONEW, it does not
+query T
+SELECT count(*) > 0 FROM sap_idoc_validate('(SELECT * FROM recs WHERE record_index / 2 >= 1 OR record_index = 0)',
+  'test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.structure.csv', 'test/fixtures/flight_dict.csv');
+----
+true
+
+# --- names and paths are unchanged ----------------------------------------------------------------
+
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('recs', 'test/fixtures/flight_dict.csv');
+----
+12
+
+query T
+SELECT value FROM sap_idoc_decode_fields('recs_v', 'test/fixtures/flight_dict.csv') WHERE field_name = 'AIRLINEID';
+----
+LH
+
+query TI
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
+GROUP BY ALL;
+----
+test/fixtures/flight.idoc	12
+
+# a glob that matches flight.idoc only
+query TI
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.id*', 'test/fixtures/flight_dict.csv')
+GROUP BY ALL;
+----
+test/fixtures/flight.idoc	12
+
+query TI
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('./test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
+GROUP BY ALL;
+----
+./test/fixtures/flight.idoc	12
+
+# a file name with parentheses inside it (a browser's "flight (1).idoc") is still a path
+statement ok
+COPY (SELECT raw_record FROM recs ORDER BY record_index) TO '__TEST_DIR__/flight (1).idoc' (FORMAT sap_idoc);
+
+query I
+SELECT count(*) FROM sap_idoc_decode_fields('__TEST_DIR__/flight (1).idoc', 'test/fixtures/flight_dict.csv');
+----
+12
+
+# a query is still subject to erpl_idoc_query_arguments
+statement ok
+SET GLOBAL erpl_idoc_query_arguments = false;
+
+statement error
+SELECT count(*) FROM sap_idoc_decode_fields('(SELECT * FROM recs WHERE record_index / 2 >= 1)',
+                                            'test/fixtures/flight_dict.csv');
+----
+erpl_idoc_query_arguments is false
+
+statement ok
+SET GLOBAL erpl_idoc_query_arguments = true;

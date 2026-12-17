@@ -30,10 +30,13 @@ keep the order of the files and of their records. The XML functions take one pat
 **Dictionary, structure and records arguments** (`dict`, `structure`, `rel`, `src`) are a **file**
 when the text ends in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (any case) -- or, for
 records, `.idoc`, `.txt`, `.dat`, a glob, or any path with a directory (`./po.edi`) -- and otherwise
-the name of a **table or view**. A name that is neither is refused, never run as SQL. A dictionary
-or structure argument may also be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`: it
-must parse as exactly one `SELECT` (anything after a `;` is refused, never run), and it runs as
-written, so pass only SQL you wrote yourself. A host that passes arguments its users typed sets
+the name of a **table or view**. A name that is neither is refused, never run as SQL. Any of them
+may also be a **query**: `'(SELECT * FROM my_dict WHERE …)'`, or a relation call such as
+`'sap_idoc_read_raw(''inbox/po.idoc'')'`. For a records argument the text is a query when it starts
+with `(` or ends with `)` (blanks around it ignored), and that is decided first, so a `/` inside the
+query (a path, a division, a string) does not make it a file. A query must parse as exactly one
+`SELECT` (anything after a `;` is refused, never run), and it runs as written, so pass only SQL you
+wrote yourself. A host that passes arguments its users typed sets
 [`erpl_idoc_query_arguments`](settings.md#erpl_idoc_query_arguments) `= false`, which refuses every
 query argument. These arguments must be constants.
 
@@ -272,7 +275,14 @@ sap_idoc_decode_fields(rel, dict [, encoding := 'utf-8'])
 ```
 
 The long rows of `sap_idoc_read_fields` for a records table or file. A table macro: `rel` is a
-table or view name, or a file, glob or LIST of files (read with `filename := true`).
+table or view name, a file, glob or LIST of files (read with `filename := true`), or a query
+(`'(SELECT …)'`; see [the argument rule](#arguments-shared-by-many-functions)).
+
+```sql
+SELECT value FROM sap_idoc_decode_fields('(SELECT * FROM sap_idoc_read_raw(''flight.idoc'') WHERE record_index / 2 >= 1)',
+                                         'flight.dict.csv')
+WHERE field_name = 'PASSNAME';
+```
 
 | Column | Type |
 |---|---|

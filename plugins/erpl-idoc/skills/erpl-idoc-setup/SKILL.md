@@ -31,6 +31,8 @@ Almost everything typed needs two small tables per IDoc type, the **segment dict
 2. **An argument is a file or a table by its spelling.** A dictionary, a segment tree or a records relation
    is a **file** when it ends in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (any case) or, for records,
    `.idoc`, `.txt`, `.dat`, a glob, or any path with a directory. Anything else is a **table or view name**.
+   A records argument that starts with `(` or ends with `)` is a **query**, checked first, so
+   `'(SELECT * FROM sap_idoc_read_raw(''inbox/po.idoc''))'` works although it holds a `/`.
    So a partner's `po.edi` passed to `sap_idoc_validate` is looked up as something else and fails; write
    `'./po.edi'`. The readers (`sap_idoc_read*`) take any path.
 3. **The dictionary is per IDoc type, release and extension.** A segment the dictionary does not know makes
