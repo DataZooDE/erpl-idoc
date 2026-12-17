@@ -1,0 +1,87 @@
+# name: test/sql/idoc_decode_keep_columns.test
+# description: sap_idoc_decode_fields keeps every other column of its input (filename, record_index, ...),
+#              after its nine columns, so records of several files with the same document_key stay apart
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# flight.idoc and flight_utf8.idoc both hold document_key 1, segnum 000002; their PASSNAMEs differ
+statement ok
+CREATE TABLE two AS
+SELECT * FROM sap_idoc_read_raw(['test/fixtures/flight.idoc', 'test/fixtures/flight_utf8.idoc'], filename := true);
+
+query IT
+SELECT DISTINCT document_key, segnum FROM sap_idoc_decode_fields('two', 'test/fixtures/flight_dict.csv')
+WHERE field_name = 'PASSNAME';
+----
+1	000002
+
+# ... and filename tells them apart
+query TT
+SELECT filename, value FROM sap_idoc_decode_fields('two', 'test/fixtures/flight_dict.csv')
+WHERE field_name = 'PASSNAME' ORDER BY filename;
+----
+test/fixtures/flight.idoc	MUELLER
+test/fixtures/flight_utf8.idoc	Müller €
+
+# the nine columns first, unchanged; the input's other columns after them, in the input's order.
+# The columns it reads (document_key, record_type, raw_record) are not repeated.
+query T
+SELECT string_agg(column_name || ':' || column_type, ',' ORDER BY ordinal) FROM (
+  SELECT column_name, column_type, row_number() OVER () AS ordinal
+  FROM (DESCRIBE SELECT * FROM sap_idoc_decode_fields('two', 'test/fixtures/flight_dict.csv')));
+----
+document_key:BIGINT,segnum:VARCHAR,psgnum:VARCHAR,hlevel:VARCHAR,segnam:VARCHAR,field_pos:INTEGER,field_name:VARCHAR,datatype:VARCHAR,value:VARCHAR,record_index:BIGINT,filename:VARCHAR
+
+# every field row of a record carries that record's columns
+query TII
+SELECT filename, record_index, count(*) FROM sap_idoc_decode_fields('two', 'test/fixtures/flight_dict.csv')
+GROUP BY ALL ORDER BY ALL;
+----
+test/fixtures/flight.idoc	1	2
+test/fixtures/flight.idoc	2	10
+test/fixtures/flight_utf8.idoc	1	2
+test/fixtures/flight_utf8.idoc	2	10
+
+# a file, glob or LIST given directly is read with its filename too
+query TT
+SELECT filename, value FROM sap_idoc_decode_fields(['test/fixtures/flight.idoc', 'test/fixtures/flight_utf8.idoc'],
+                                                   'test/fixtures/flight_dict.csv')
+WHERE field_name = 'PASSNAME' ORDER BY filename;
+----
+test/fixtures/flight.idoc	MUELLER
+test/fixtures/flight_utf8.idoc	Müller €
+
+# columns of any type pass through, NULLs included; many rows cross output chunks without losing the pairing
+statement ok
+CREATE TABLE many AS
+SELECT r.document_key + i AS document_key, r.record_type, r.raw_record,
+       'batch-' || i AS batch, CASE WHEN i % 7 = 0 THEN NULL ELSE i END AS n, [i, i + 1] AS l, {'i': i} AS s
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc') r, range(3000) t(i);
+
+query I
+SELECT count(*) FILTER (WHERE batch <> 'batch-' || (document_key - 1)
+                           OR n IS DISTINCT FROM CASE WHEN (document_key - 1) % 7 = 0 THEN NULL ELSE document_key - 1 END
+                           OR l <> [document_key - 1, document_key] OR s.i <> document_key - 1)
+       || '/' || count(*)
+FROM sap_idoc_decode_fields('many', 'test/fixtures/flight_dict.csv');
+----
+0/36000
+
+# a name clash: a decoded column wins; the input's column of that name is dropped
+statement ok
+CREATE TABLE clash AS SELECT *, 'stale' AS segnam, 'stale' AS value, 'kept' AS note
+FROM sap_idoc_read_raw('test/fixtures/flight.idoc');
+
+query TTT
+SELECT segnam, value, note FROM sap_idoc_decode_fields('clash', 'test/fixtures/flight_dict.csv')
+WHERE field_name = 'AIRLINEID';
+----
+E1BPSBONEW	LH	kept
+
+query T
+SELECT string_agg(column_name, ',' ORDER BY ordinal) FROM (
+  SELECT column_name, row_number() OVER () AS ordinal
+  FROM (DESCRIBE SELECT * FROM sap_idoc_decode_fields('clash', 'test/fixtures/flight_dict.csv')));
+----
+document_key,segnum,psgnum,hlevel,segnam,field_pos,field_name,datatype,value,record_index,note

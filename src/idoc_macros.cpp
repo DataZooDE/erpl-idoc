@@ -197,12 +197,13 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "      FROM (SELECT * FROM query(__erpl_idoc_source_sql(rel, false)) UNION ALL BY NAME "
      "            SELECT NULL AS segnum, NULL AS psgnum, NULL AS hlevel WHERE false)) s0 "
      "JOIN nums ON nums.__dk = s0.document_key AND nums.__ord = s0.ord"},
-    // #39: decode a table of records (sap_idoc_read_raw shape) by name.
+    // #39: decode a table of records (sap_idoc_read_raw shape) by name. R1: the relation's other
+    // columns follow the nine decoded ones; a file, glob or LIST is read with its filename.
     {DEFAULT_SCHEMA,
      "sap_idoc_decode_fields",
      {"rel", "dict", nullptr},
      {{"encoding", "'utf-8'"}, {nullptr, nullptr}},
-     "SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM query(__erpl_idoc_source_sql(rel, true))), dict, encoding := encoding)"},
+     "SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM query(__erpl_idoc_source_sql(rel, true, true))), dict, encoding := encoding)"},
     // #40: check IDoc records (a file, or a table with the shape of sap_idoc_read_raw)
     // against the segment structure and the dictionary. One row per problem; empty = sound.
     // A mandatory child is checked under every instance of its parent (or once per document
