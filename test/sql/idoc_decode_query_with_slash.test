@@ -87,20 +87,20 @@ SELECT value FROM sap_idoc_decode_fields('recs_v', 'test/fixtures/flight_dict.cs
 LH
 
 query TI
-SELECT filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
 GROUP BY ALL;
 ----
 test/fixtures/flight.idoc	12
 
 # a glob that matches flight.idoc only
 query TI
-SELECT filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.id*', 'test/fixtures/flight_dict.csv')
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('test/fixtures/flight.id*', 'test/fixtures/flight_dict.csv')
 GROUP BY ALL;
 ----
 test/fixtures/flight.idoc	12
 
 query TI
-SELECT filename, count(*) FROM sap_idoc_decode_fields('./test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
+SELECT replace(filename, '\', '/') AS filename, count(*) FROM sap_idoc_decode_fields('./test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv')
 GROUP BY ALL;
 ----
 ./test/fixtures/flight.idoc	12
