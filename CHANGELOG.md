@@ -40,6 +40,11 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 - Every connection erpl_idoc opens for itself now carries the caller's session settings; before,
   only the EDID4 batches of `sap_idoc_sap_records` did (#96).
 
+### Docs
+- A function reference (`docs/reference/functions.md`) and a settings reference
+  (`docs/reference/settings.md`); `make check_docs` fails when either misses a registered function or
+  setting, or names one that does not exist. The README's function tables link into it.
+
 ## [2026.12.15] - 2026-12-15
 
 ### Fixed

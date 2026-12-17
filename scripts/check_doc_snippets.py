@@ -28,7 +28,10 @@ directories; an unknown name is a FAIL. Names that are fine without being regist
 scripts/doc_snippets/allowed_names.txt ("name<TAB>reason"). Finally it checks the plugin's
 manifests and every skill's frontmatter (name = directory, a description), and that the plugin's
 version is the newest released `## [YYYY.MM.DD]` heading of CHANGELOG.md (`[Unreleased]` does not
-count): bump plugin.json in the release commit that adds the heading.
+count): bump plugin.json in the release commit that adds the heading. The reference
+(docs/reference/functions.md, docs/reference/settings.md) must have a "### `name`" section for every
+registered sap_idoc_* function and every setting above, and no section for a name that is not
+registered.
 
 Writes a TSV (status, file, line, first SQL line, detail) to --out (default
 build/doc-snippets.tsv) and prints
@@ -190,6 +193,24 @@ def check_plugin(add):
                 add("FAIL", rel, 1, "frontmatter", "description lacks a 'Use when' clause")
 
 
+REFERENCE_HEADING_RE = re.compile(r"^###\s+`([a-z0-9_]+)`\s*$", re.M)
+
+
+def check_reference(add, names, settings):
+    """docs/reference/ has one section per registered function and setting, and none for anything else."""
+    for rel, registered, kind in (("docs/reference/functions.md", set(names), "function"),
+                                  ("docs/reference/settings.md", set(settings), "setting")):
+        path = os.path.join(REPO_ROOT, rel)
+        if not os.path.exists(path):
+            add("FAIL", rel, 0, "reference", "missing: the reference of every registered " + kind)
+            continue
+        documented = set(REFERENCE_HEADING_RE.findall(open(path, encoding="utf-8").read()))
+        for name in sorted(registered - documented):
+            add("FAIL", rel, 0, name, f"registered {kind} {name} has no '### `{name}`' section")
+        for name in sorted(documented - registered):
+            add("FAIL", rel, 0, name, f"section '### `{name}`' names no registered {kind}")
+
+
 def run_sql(duckdb, preamble, sql, cwd):
     script = preamble + "\n" + sql + "\n"
     r = subprocess.run([duckdb, "-unsigned", "-bail", ":memory:"], input=script, cwd=cwd,
@@ -311,6 +332,7 @@ def main():
 
     if not a.files:
         check_plugin(add)
+        check_reference(add, names, settings)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as o:
