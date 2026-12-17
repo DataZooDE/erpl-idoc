@@ -272,7 +272,7 @@ sap_idoc_decode_fields(rel, dict [, encoding := 'utf-8'])
 ```
 
 The long rows of `sap_idoc_read_fields` for a records table or file. A table macro: `rel` is a
-table or view name, or a file.
+table or view name, or a file, glob or LIST of files (read with `filename := true`).
 
 | Column | Type |
 |---|---|
@@ -280,12 +280,20 @@ table or view name, or a file.
 | `segnum`, `psgnum`, `hlevel`, `segnam` | VARCHAR |
 | `field_pos` | INTEGER |
 | `field_name`, `datatype`, `value` | VARCHAR |
+| every other column of `rel` | as in `rel` |
+
+The nine columns come first, always in this order. Every other column of `rel` follows, in `rel`'s
+order, and each field row carries the values of its record: `record_index`, `filename`, a DOCNUM
+or a batch id. So the records of several files, which all number their IDocs from `document_key`
+1, stay apart by `filename`. The columns the macro reads, `record_type` and `raw_record`, are not
+repeated. On a name clash the decoded column wins: a column of `rel` named like one of the nine
+(`segnam`, `value`, …) is dropped.
 
 Errors: `rel` lacks `document_key`, `record_type` or `raw_record`; the dictionary cannot be read.
 
 ```sql
-CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('flight.idoc');
-SELECT segnam, field_name, value FROM sap_idoc_decode_fields('recs', 'flight.dict.csv') WHERE field_name = 'PASSNAME';
+CREATE TABLE recs AS SELECT * FROM sap_idoc_read_raw('flight.idoc', filename := true);
+SELECT filename, segnam, field_name, value FROM sap_idoc_decode_fields('recs', 'flight.dict.csv') WHERE field_name = 'PASSNAME';
 ```
 
 Guides: [3 · Records](../guides/03-building-idocs.md#3-records).
@@ -344,11 +352,26 @@ FROM sap_idoc_read_raw('flight.idoc') WHERE record_type = 'D';
 
 ```text
 sap_idoc_encode_segment(segnam VARCHAR, values STRUCT, dict VARCHAR) -> VARCHAR
+sap_idoc_encode_segment(segnam VARCHAR, values MAP(VARCHAR, ANY), dict VARCHAR) -> VARCHAR
 ```
 
-A segment's 1000-character `SDATA` from typed values. The STRUCT's fields are matched to the
-dictionary's fields by name (case-insensitive) and placed at their offsets; a missing or NULL field
-is blank.
+A segment's 1000-character `SDATA` from typed values. The STRUCT's fields, or the MAP's keys, are
+matched to the dictionary's fields by name (case-insensitive) and placed at their offsets; a missing
+or NULL field is blank, and so is a NULL `values`.
+
+`dict` must be a constant. `segnam` may be a constant or a column:
+
+- **A constant** binds the STRUCT's fields to the dictionary once. A field the segment does not have
+  is an error for the whole query.
+- **A column** encodes each row with its own segment's definition. The dictionary is read once, with
+  all its segments. A STRUCT may then carry the fields of several segments: a field the row's
+  segment does not have must be NULL on that row. An unknown segment and a NULL `segnam` are
+  errors of that row.
+
+A MAP holds one row's field names and values. Use it when the fields come as rows, e.g. after
+`sap_idoc_decode_fields`: `map(list(field_name), list(value))` per segment. Its keys are checked
+per row. Text values take the same rules as typed ones: `'20261224'` for a DATS field, `'12.5'` for
+a CURR field, `'400'` for NUMC.
 
 | Value | Written as |
 |---|---|
@@ -366,22 +389,31 @@ yourself (`printf('%.2f', amount)`).
 Errors, never a silent cut or rounding: a value longer than its field; more decimals than the field
 keeps; a DOUBLE into a text field (its text would carry float noise, `0.30000000000000004`); a
 control character (a line break, TAB), which would split a record in a line-framed file; an unknown
-field or segment; `segnam` or `dict` not constant or NULL; `values` not a STRUCT.
+field or segment; a NULL `segnam`; `dict` not constant or NULL; `values` neither a STRUCT nor a MAP
+with VARCHAR keys.
 
 ```sql
 SELECT rtrim(sap_idoc_encode_segment('E1BPSBONEW',
          {airlineid: 'LH', connectid: '0400', flightdate: DATE '2026-12-24', passname: 'Ada Lovelace'},
          'flight.dict.csv')) AS sdata;
+
+-- a fields relation back to SDATA: the segment name from a column, the values as a MAP
+SELECT segnum, segnam,
+       rtrim(sap_idoc_encode_segment(segnam, map(list(field_name), list(value)), 'flight.dict.csv')) AS sdata
+FROM sap_idoc_read_fields('flight.idoc', 'flight.dict.csv')
+GROUP BY document_key, segnum, segnam ORDER BY segnum;
 ```
 
 ### `sap_idoc_encode_segment_error`
 
 ```text
-sap_idoc_encode_segment_error(segnam VARCHAR, values STRUCT, dict VARCHAR) -> VARCHAR
+sap_idoc_encode_segment_error(segnam VARCHAR, values STRUCT | MAP(VARCHAR, ANY), dict VARCHAR) -> VARCHAR
 ```
 
 Why `sap_idoc_encode_segment` would reject the row: NULL when it encodes, otherwise the message the
-encode raises. An unknown segment or field is every row's reason. Keep the rows where it is NULL
+encode raises. With a constant `segnam`, an unknown segment or STRUCT field is every row's reason;
+with `segnam` from a column, an unknown or NULL segment and an unknown field are the reason of the
+rows they concern. Keep the rows where it is NULL
 and report the others with their reason (`TRY()` would lose the reason). A dictionary that cannot
 be read still raises.
 

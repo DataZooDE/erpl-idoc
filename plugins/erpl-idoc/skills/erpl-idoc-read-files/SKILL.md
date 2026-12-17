@@ -135,13 +135,16 @@ SELECT filename, idoctyp FROM sap_idoc_read_control('s3://bucket/idocs/*.idoc', 
 
 Records from a queue, from SAP (`sap_idoc_sap_records`) or built in SQL decode like a file. A relation
 shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) goes to `sap_idoc_decode_fields`;
-single records go to the scalar decoders.
+single records go to the scalar decoders. `sap_idoc_decode_fields` keeps the relation's other columns
+after its nine (`record_index`, `filename`, a DOCNUM): every file numbers its IDocs from `document_key` 1,
+so group or join records of several files by `(filename, document_key, segnum)`. On a name clash the
+decoded column wins.
 
 ```sql
-CREATE TABLE queue AS SELECT * FROM sap_idoc_read_raw('flight.idoc');
+CREATE TABLE queue AS SELECT * FROM sap_idoc_read_raw('flight.idoc', filename := true);
 
--- the long rows of sap_idoc_read_fields, from a table
-SELECT segnam, field_name, value FROM sap_idoc_decode_fields('queue', 'flight.dict.csv') WHERE value <> '';
+-- the long rows of sap_idoc_read_fields, from a table, with the table's filename
+SELECT filename, segnam, field_name, value FROM sap_idoc_decode_fields('queue', 'flight.dict.csv') WHERE value <> '';
 
 -- one record's envelope fields as a STRUCT
 SELECT sap_idoc_control_fields(raw_record).idoctyp AS idoctyp FROM queue WHERE record_type = 'C';

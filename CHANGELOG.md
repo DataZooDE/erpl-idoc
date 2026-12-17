@@ -7,6 +7,22 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 
 ## [Unreleased]
 
+### Added
+- **`sap_idoc_decode_fields` keeps every other column of its input.** After its nine columns,
+  unchanged in name and order, come the input's other columns in the input's order (`record_index`,
+  `filename`, a DOCNUM, a batch id), each field row carrying its record's values. Records of several
+  files that all start at `document_key` 1 no longer mix: they stay apart by `filename`. A file, glob
+  or LIST passed as `rel` is now read with `filename := true`. The columns it reads (`record_type`,
+  `raw_record`) are not repeated, and on a name clash the decoded column wins. A query that combines
+  `SELECT *` of it with a nine-column relation (`UNION`, `EXCEPT`) now needs
+  `EXCLUDE (record_index)` or an explicit column list.
+- **`sap_idoc_encode_segment` and `_error` take the segment name from a column, and `values` as a MAP.**
+  With `segnam` from a column, each row is encoded by its own segment's definition (the dictionary is
+  read once, with all its segments); a constant name keeps the bind-once fast path. An unknown or NULL
+  segment is an error of that row, and `_error` reports it as that row's reason. `values` may be a
+  `MAP(VARCHAR, …)` of field name to value, so a fields relation encodes back with
+  `map(list(field_name), list(value))` per segment. `dict` must still be a constant.
+
 ## [2026.12.17] - 2026-12-17
 
 ### Fixed
