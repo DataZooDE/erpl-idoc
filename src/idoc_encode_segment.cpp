@@ -1,4 +1,4 @@
-// sap_idoc_encode_segment(segnam, values STRUCT, dict) -> SDATA (#38)
+// sap_idoc_encode_segment(segnam, values STRUCT | MAP(VARCHAR, ...), dict) -> SDATA (#38)
 //
 // Places typed values at the dictionary's offsets, formatted the way SAP writes them
 // into a segment, so the write side takes the same types the typed read returns:
@@ -13,8 +13,12 @@
 //   anything else  <- its text
 //
 // A value that does not fit is refused, never truncated: a cut amount or name is
-// wrong data SAP would accept. Segment and dictionary are constant per call site, so
-// the dictionary is read once, at bind time.
+// wrong data SAP would accept. The dictionary is constant per call site, so it is read
+// once, at bind time. A constant segment name binds a STRUCT's fields to their rules once
+// (the fast path); a segment name from a column (R2) reads every segment of the dictionary
+// at bind and encodes each row by its own segment. values may also be a MAP with VARCHAR
+// keys -- one row's field name -> value, as a fields relation pivots into -- whose keys are
+// matched per row.
 #include "idoc_child_connection.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -56,17 +60,28 @@ struct EncodeSegmentBindData : public FunctionData {
 	// sap_idoc_encode_segment_error only: why the encode refuses the call itself (an unknown segment
 	// or field) -- every row's reason; empty when the arguments are fine
 	std::string call_error;
+	// R2: the segment name comes from a column (each row is encoded by its own segment)
+	bool per_row = false;
+	// R2: values is a MAP(VARCHAR, ...): its keys are matched per row
+	bool map_values = false;
+	// per_row or map_values: segment (upper case) -> field (upper case) -> rule; per_row holds
+	// every segment of the dictionary, a constant name only its own
+	std::map<std::string, std::map<std::string, EncodeRule>> segments;
 
 	unique_ptr<FunctionData> Copy() const override {
 		auto copy = make_uniq<EncodeSegmentBindData>();
 		copy->segnam = segnam;
 		copy->rules = rules;
 		copy->call_error = call_error;
+		copy->per_row = per_row;
+		copy->map_values = map_values;
+		copy->segments = segments;
 		return std::move(copy);
 	}
 	bool Equals(const FunctionData &other) const override {
 		auto &o = other.Cast<EncodeSegmentBindData>();
-		return segnam == o.segnam && rules.size() == o.rules.size() && call_error == o.call_error;
+		return segnam == o.segnam && rules.size() == o.rules.size() && call_error == o.call_error &&
+		       per_row == o.per_row && map_values == o.map_values && segments.size() == o.segments.size();
 	}
 };
 
@@ -104,19 +119,28 @@ void RejectControlChars(const std::string &segnam, const EncodeRule &r, const st
 template <bool ERRORS>
 unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique_ptr<Expression>> &arguments,
                                            LogicalType &return_type) {
-	if (!arguments[0]->IsFoldable() || !arguments[2]->IsFoldable()) {
-		throw BinderException("sap_idoc_encode_segment: segnam and dict must be constant (the dictionary is "
-		                      "read once per call site)");
+	if (!arguments[2]->IsFoldable()) {
+		throw BinderException("sap_idoc_encode_segment: dict must be constant (the dictionary is read once per "
+		                      "call site)");
 	}
-	auto segnam_v = ExpressionExecutor::EvaluateScalar(context, *arguments[0]);
+	// R2: a segment name that is not constant is read per row
+	const bool per_row = !arguments[0]->IsFoldable();
+	Value segnam_v;
+	if (!per_row) {
+		segnam_v = ExpressionExecutor::EvaluateScalar(context, *arguments[0]);
+	}
 	auto dict_v = ExpressionExecutor::EvaluateScalar(context, *arguments[2]);
-	if (segnam_v.IsNull() || dict_v.IsNull()) {
+	if ((!per_row && segnam_v.IsNull()) || dict_v.IsNull()) {
 		throw BinderException("sap_idoc_encode_segment: segnam and dict must not be NULL");
 	}
-	auto segnam = segnam_v.ToString();
+	auto segnam = per_row ? std::string() : segnam_v.ToString();
 	auto dict = dict_v.ToString();
-	if (idoc_compat::ExpressionType(*arguments[1]).id() != LogicalTypeId::STRUCT) {
-		throw BinderException("sap_idoc_encode_segment: values must be a STRUCT, e.g. {airlineid: 'LH'}");
+	auto values_type = idoc_compat::ExpressionType(*arguments[1]);
+	const bool map_values = values_type.id() == LogicalTypeId::MAP;
+	if (!(values_type.id() == LogicalTypeId::STRUCT ||
+	      (map_values && MapType::KeyType(values_type).id() == LogicalTypeId::VARCHAR))) {
+		throw BinderException("sap_idoc_encode_segment: values must be a STRUCT or a MAP with VARCHAR keys, e.g. "
+		                      "{airlineid: 'LH'} or MAP {'AIRLINEID': 'LH'}");
 	}
 
 	auto child_con = IdocChildConnection(context);
@@ -132,13 +156,14 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 			decimals_expr = "TRY_CAST(\"" + StringUtil::Replace(col, "\"", "\"\"") + "\" AS BIGINT)";
 		}
 	}
-	auto result = con.Query("SELECT field_name, \"offset\", length, datatype, " + decimals_expr + " FROM " +
-	                        DictSource(context, dict) + " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) +
-	                        "') ORDER BY field_pos");
+	// one segment for a constant name; every segment of the dictionary for a name per row
+	auto where = per_row ? std::string() : " WHERE upper(segnam) = upper('" + DictSqlEscape(segnam) + "')";
+	auto result = con.Query("SELECT field_name, \"offset\", length, datatype, " + decimals_expr +
+	                        ", upper(segnam) FROM " + DictSource(context, dict) + where + " ORDER BY segnam, field_pos");
 	if (result->HasError()) {
 		throw BinderException("sap_idoc_encode_segment: failed to read dictionary: " + DictErrorLine(result->GetError()));
 	}
-	std::map<std::string, EncodeRule> by_name;
+	std::map<std::string, std::map<std::string, EncodeRule>> segments;
 	for (auto &row : duckdb_compat::FetchRows(*result)) {
 		EncodeRule rule;
 		rule.name = Upper(row[0].ToString());
@@ -146,14 +171,26 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 		rule.length = row[2].GetValue<int64_t>();
 		rule.datatype = row[3].IsNull() ? "" : Upper(row[3].ToString());
 		rule.decimals = row[4].IsNull() ? -1 : row[4].GetValue<int64_t>();
+		auto seg = row[5].IsNull() ? std::string() : row[5].ToString();
 		if (rule.offset < 0 || rule.length < 0 ||
 		    rule.offset + rule.length > static_cast<int64_t>(erpl_idoc::SDATA_LEN)) {
-			throw BinderException("sap_idoc_encode_segment: field %s-%s lies outside SDATA", segnam, rule.name);
+			throw BinderException("sap_idoc_encode_segment: field %s-%s lies outside SDATA", per_row ? seg : segnam,
+			                      rule.name);
 		}
-		by_name[rule.name] = rule;
+		segments[seg][rule.name] = rule;
 	}
 	auto bind = make_uniq<EncodeSegmentBindData>();
 	bind->segnam = segnam;
+	bind->per_row = per_row;
+	bind->map_values = map_values;
+	if (per_row) {
+		bind->segments = std::move(segments);
+		return std::move(bind);
+	}
+	std::map<std::string, EncodeRule> by_name;
+	if (!segments.empty()) {
+		by_name = std::move(segments.begin()->second);
+	}
 	auto refuse = [&](const std::string &reason) -> unique_ptr<FunctionData> {
 		if (!ERRORS) {
 			throw BinderException(reason);
@@ -164,6 +201,10 @@ unique_ptr<FunctionData> EncodeSegmentBind(ClientContext &context, vector<unique
 	};
 	if (by_name.empty()) {
 		return refuse(StringUtil::Format("sap_idoc_encode_segment: segment %s is not in the dictionary", segnam));
+	}
+	if (map_values) {
+		bind->segments[Upper(segnam)] = std::move(by_name);
+		return std::move(bind);
 	}
 	for (auto &child : StructType::GetChildTypes(idoc_compat::ExpressionType(*arguments[1]))) {
 		auto field = duckdb_compat::Str(child.first);
@@ -370,11 +411,112 @@ std::string EncodeRow(const EncodeSegmentBindData &bind, const ENTRIES &entries,
 	return erpl_idoc::EncodeSdata(offsets, lengths, values);
 }
 
+// R2: one row whose segment comes from a column, or whose values are a MAP. Throws
+// InvalidInputException for an unknown or NULL segment, an unknown field, or a value that does not fit.
+std::string EncodeRowDynamic(const EncodeSegmentBindData &bind, const UnifiedVectorFormat &seg_f,
+                             Vector &values_vec, idx_t row, std::vector<int64_t> &offsets,
+                             std::vector<int64_t> &lengths, std::vector<std::string> &values) {
+	std::string segnam = bind.segnam;
+	const std::map<std::string, EncodeRule> *fields = nullptr;
+	if (bind.per_row) {
+		auto idx = seg_f.sel->get_index(row);
+		if (!seg_f.validity.RowIsValid(idx)) {
+			throw InvalidInputException("sap_idoc_encode_segment: segnam is NULL");
+		}
+		segnam = Upper(UnifiedVectorFormat::GetData<string_t>(seg_f)[idx].GetString());
+		auto it = bind.segments.find(segnam);
+		if (it == bind.segments.end()) {
+			throw InvalidInputException("sap_idoc_encode_segment: segment %s is not in the dictionary", segnam);
+		}
+		fields = &it->second;
+	} else {
+		if (!bind.call_error.empty()) {
+			throw InvalidInputException(bind.call_error);
+		}
+		fields = &bind.segments.begin()->second;
+	}
+	auto rule_of = [&](const std::string &name) -> const EncodeRule & {
+		auto it = fields->find(Upper(name));
+		if (it == fields->end()) {
+			throw InvalidInputException("sap_idoc_encode_segment: %s has no field %s", segnam, Upper(name));
+		}
+		return it->second;
+	};
+	offsets.clear();
+	lengths.clear();
+	values.clear();
+	auto put = [&](const EncodeRule &rule, const Value &v) {
+		auto text = FormatValue(segnam, rule, v);
+		RejectControlChars(segnam, rule, text);
+		if (static_cast<int64_t>(Utf8Length(text)) > rule.length) {
+			TooLong(segnam, rule, text);
+		}
+		offsets.push_back(rule.offset);
+		lengths.push_back(rule.length);
+		values.push_back(std::move(text));
+	};
+	// a NULL STRUCT or MAP is a blank segment
+	if (FlatVector::Validity(values_vec).RowIsValid(row)) {
+		if (bind.map_values) {
+			auto map = values_vec.GetValue(row);
+			for (auto &entry : MapValue::GetChildren(map)) {
+				auto &kv = StructValue::GetChildren(entry);
+				put(rule_of(kv[0].ToString()), kv[1]);
+			}
+		} else {
+			// a STRUCT with a per-row segment: a field the row's segment lacks must be NULL
+			auto &child_types = StructType::GetChildTypes(values_vec.GetType());
+			auto &entries = StructVector::GetEntries(values_vec);
+			for (idx_t i = 0; i < child_types.size(); i++) {
+				auto v = duckdb_compat::StructChild(entries[i]).GetValue(row);
+				if (v.IsNull()) {
+					continue;
+				}
+				put(rule_of(duckdb_compat::Str(child_types[i].first)), v);
+			}
+		}
+	}
+	return erpl_idoc::EncodeSdata(offsets, lengths, values);
+}
+
 // ERRORS: sap_idoc_encode_segment_error -- per row the reason it would not encode, NULL when it would
 template <bool ERRORS>
 void EncodeSegmentFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &bind = idoc_compat::BindData(state)->Cast<EncodeSegmentBindData>();
 	const idx_t count = args.size();
+	if (bind.per_row || bind.map_values) {
+		const bool constant = count == 1 && args.AllConstant();
+		UnifiedVectorFormat seg_f;
+		args.data[0].ToUnifiedFormat(count, seg_f);
+		auto &values_vec = args.data[1];
+		values_vec.Flatten(count);
+		result.SetVectorType(VectorType::FLAT_VECTOR);
+		auto out = duckdb_compat::FlatData<string_t>(result);
+		std::vector<int64_t> offsets, lengths;
+		std::vector<std::string> values;
+		for (idx_t row = 0; row < count; row++) {
+			if (!ERRORS) {
+				out[row] = StringVector::AddString(
+				    result, EncodeRowDynamic(bind, seg_f, values_vec, row, offsets, lengths, values));
+				continue;
+			}
+			std::string reason;
+			try {
+				EncodeRowDynamic(bind, seg_f, values_vec, row, offsets, lengths, values);
+			} catch (InvalidInputException &e) {
+				reason = ErrorData(e).RawMessage();
+			}
+			if (reason.empty()) {
+				FlatVector::SetNull(result, row, true);
+			} else {
+				out[row] = StringVector::AddString(result, reason);
+			}
+		}
+		if (constant) {
+			result.SetVectorType(VectorType::CONSTANT_VECTOR);
+		}
+		return;
+	}
 	// the STRUCT is flattened once per chunk and read field by field from its children, instead of
 	// a STRUCT Value per row (perf plan phase 4)
 	const bool constant = count == 1 && args.AllConstant();
@@ -433,9 +575,13 @@ void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	    "with every decimal of the field "
 	    "(the dictionary's 'decimals') and a trailing minus -- as SAP's own BAPI-ALE outbound writes them. "
 	    "A value longer than its field, more decimals than the field keeps, or an unknown field is an error; "
-	    "a missing or NULL field is blank. segnam and dict must be constants.",
+	    "a missing or NULL field is blank. values may also be a MAP with VARCHAR keys (field name -> value). "
+	    "dict must be a constant; segnam may come from a column, then each row is encoded by its own "
+	    "segment (an unknown or NULL segment is an error, and a STRUCT field the row's segment lacks must be NULL).",
 	    {"SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE "
-	     "'2030-12-15'}, 'fb.dict.parquet')"},
+	     "'2030-12-15'}, 'fb.dict.parquet')",
+	     "SELECT sap_idoc_encode_segment(segnam, map(list(field_name), list(value)), 'fb.dict.parquet') FROM fields "
+	     "GROUP BY document_key, segnum, segnam"},
 	    {"segnam", "values", "dict"});
 
 	ScalarFunction err("sap_idoc_encode_segment_error", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
@@ -446,7 +592,8 @@ void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	    "Why sap_idoc_encode_segment would reject a row: NULL when the values encode, otherwise the error the "
 	    "encode would raise (a value longer than its field, not a date, too many decimals, ...). Lets one bad "
 	    "row be reported with its reason instead of stopping the batch: keep the rows where it is NULL. "
-	    "An unknown segment or field is the reason of every row; a dictionary that cannot be read still raises.",
+	    "An unknown segment or field is the reason of every row (with segnam from a column: of the rows it "
+	    "concerns, as is a NULL segnam); a dictionary that cannot be read still raises.",
 	    {"SELECT k, sap_idoc_encode_segment_error('E1BPSBONEW', {airlineid: airline, passname: name}, "
 	     "'fb.dict.parquet') AS reason FROM bookings WHERE reason IS NOT NULL"},
 	    {"segnam", "values", "dict"});
