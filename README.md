@@ -1,11 +1,16 @@
 <a name="top"></a>
 
+<p>
+  <img src="docs/readme/header.svg" alt="erpl-idoc · SAP IDocs in DuckDB, in plain SQL" width="1200">
+</p>
+
+# ERPL IDoc — SAP IDocs in DuckDB: read, build, validate, send, monitor
+
 [![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1%20%7C%201.5.6-green.svg)](https://duckdb.org)
 [![Community Extension](https://img.shields.io/badge/DuckDB-Community%20Extension-informational.svg)](https://duckdb.org/community_extensions/)
 [![Build](https://github.com/DataZooDE/erpl-idoc/actions/workflows/MainDistributionPipeline.yml/badge.svg?branch=main)](https://github.com/DataZooDE/erpl-idoc/actions/workflows/MainDistributionPipeline.yml)
-
-# ERPL IDoc — SAP IDocs in DuckDB: read, build, validate, send, monitor
+[![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin_%C2%B7_7_skills-8A2BE2)](#-claude-code-plugin)
 
 **SAP IDoc integration in plain SQL.** `erpl_idoc` is a DuckDB extension for SAP **IDocs**, the
 documents ALE and EDI interfaces exchange every day: orders, bookings, invoices, POS receipts,
@@ -23,7 +28,8 @@ Reading, building, validating and converting work offline. Sending and monitorin
 instead), convert to or from X12/EDIFACT, or check business rules (those stay your own SQL). See
 [Scope and limits](#-scope-and-limits).
 
-> **🤖 Using an AI assistant?** erpl-idoc ships a [Claude Code plugin](#-claude-code-plugin): seven skills
+> [!TIP]
+> **Using an AI assistant?** erpl-idoc ships a [Claude Code plugin](#-claude-code-plugin): seven skills
 > organised by task (read a folder of IDocs, build outbound IDocs, find out why SAP rejects a file, send and
 > monitor, …) and commands that inspect, validate or trace IDocs for you. Install with
 > `/plugin marketplace add DataZooDE/erpl-idoc` → `/plugin install erpl-idoc@erpl-idoc`.
@@ -31,11 +37,6 @@ instead), convert to or from X12/EDIFACT, or check business rules (those stay yo
 <p align="center">
   <img src="assets/erpl_idoc_demo.gif" alt="erpl_idoc demo: read an IDoc file, decode SDATA into named columns, write a byte-exact IDoc back, and convert flat to IDoc-XML — all in DuckDB SQL" width="820">
 </p>
-
-> SEO topics: DuckDB SAP IDoc, read IDoc file SQL, parse EDI_DC40 EDI_DD40, IDoc flat file
-> to table, IDoc XML to flat, generate IDoc from SQL, send IDoc to SAP, IDOC_INBOUND_ASYNCHRONOUS,
-> IDoc status monitoring EDIDC EDIDS, SAP ALE EDI DuckDB, decode SDATA, segment dictionary WE60,
-> IDOCTYPE_READ_COMPLETE, IDoc round trip.
 
 ## ✨ Highlights
 
@@ -323,22 +324,23 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
 
 ## 🔁 Round-trip guarantees
 
-- **Generic:** `sap_idoc_read_raw → COPY (FORMAT sap_idoc)` reproduces the input file
-  **byte-for-byte**, for any IDoc with fixed-width framing — it never interprets the payload. For an
-  LF/CRLF file pass the matching `framing` to `COPY`; a last line without a terminator cannot be reproduced.
-- **Flat ⇄ XML:** `flat → xml → flat` (and `xml → flat`) is byte-exact for **canonically numbered
-  IDocs of one basic type** — sequential `SEGNUM`, hierarchy-consistent `PSGNUM`, data-record `MANDT`/`DOCNUM` equal to the
-  control record's, fixed-width framing — **whose segments the dictionary fully describes and whose fields
-  cover the SDATA bytes in use.** The XML form carries only the dictionary's fields, trims trailing blanks, and
-  the flat side is rebuilt with recomputed `SEGNUM`/`PSGNUM`. Consequences: SDATA bytes no dictionary field
-  covers, and XML elements the dictionary doesn't know for a known segment, are dropped without error; a
-  whole segment missing from the dictionary raises an error (naming the document and segment) when it has
-  data, and is never silently emptied. Segments with no data convert regardless.
-- **System-true:** IDocs written by `erpl_idoc` — including ones converted from XML — were
-  accepted by SAP inbound processing on an A4H trial system (`IDOC_INBOUND_WRITE_TO_DB`, through a small ABAP
-  helper; see `test/e2e/`), not mocks. The helper first normalizes some control fields (document number,
-  `MANDT`, `DIRECT`, `STATUS`) before SAP persists the IDoc. That is one SAP release and a handful of IDoc types,
-  not a certification.
+- **Generic, byte for byte.** `sap_idoc_read_raw → COPY (FORMAT sap_idoc)` reproduces any IDoc
+  file with fixed-width framing exactly; it never interprets the payload. For an LF/CRLF file pass
+  the matching `framing` to `COPY`. A last line without a terminator cannot be reproduced.
+- **Flat ⇄ XML, byte for byte** (`flat → xml → flat`, and `xml → flat`), for IDocs that are:
+  - of one basic type and canonically numbered: sequential `SEGNUM`, `PSGNUM` consistent with the
+    hierarchy, the data records' `MANDT`/`DOCNUM` equal to the control record's, fixed-width framing;
+  - fully described by the dictionary, whose fields cover the `SDATA` bytes in use.
+
+  The XML form carries only the dictionary's fields and trims trailing blanks; the flat side is
+  rebuilt with recomputed `SEGNUM`/`PSGNUM`. So `SDATA` bytes no field covers, and XML elements the
+  dictionary doesn't know for a known segment, are dropped without error. A segment missing from
+  the dictionary altogether raises an error naming the document and segment when it has data; it is
+  never silently emptied. Segments without data convert regardless.
+- **Accepted by SAP.** IDocs written by `erpl_idoc`, including ones converted from XML, were
+  accepted by SAP inbound processing on an A4H trial system (`IDOC_INBOUND_WRITE_TO_DB`, through a
+  small ABAP helper in `test/e2e/` that first normalizes the document number, `MANDT`, `DIRECT` and
+  `STATUS`), not mocks. That is one SAP release and a handful of IDoc types, not a certification.
 
 ---
 
@@ -382,16 +384,10 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
   in ranges of `erpl_idoc_split_size` (`'32MiB'`; `'0'` = one thread per file). Every thread of an
   order-keeping `COPY` or `CREATE TABLE AS` buffers its rows, so fewer threads use less memory.
 - Dictionaries, structures and `sap_idoc_sap_records`' EDID4 batches are read on a connection
-  erpl_idoc opens for itself, with your session's settings. A host that tells callers apart by
-  `ClientContextState` entries on their connection (a guard, an audit) lists their keys in
-  `erpl_idoc_inherit_states` (`'key1,key2'`); those entries of the caller are then shared with that
-  connection. A key the caller has no entry under is skipped, without an error. The entries'
-  callbacks run for that connection's queries too, all inside the caller's statement: after the
-  caller's `QueryBegin`, per query of that connection `TransactionBegin`, `QueryBegin`,
-  `TransactionCommit` (or `TransactionRollback`), `QueryEnd` (in this order on DuckDB 1.x; one to three queries per dictionary
-  read, one per EDID4 batch, from worker threads, possibly at the same time), and on every DuckDB line all
-  of them before the caller's `QueryEnd`. `erpl_idoc_query_arguments` and `erpl_idoc_inherit_states` hold for the whole
-  database (`SET SESSION` is refused) and follow `lock_configuration`.
+  erpl_idoc opens for itself, with your session's settings. A service that embeds erpl_idoc and
+  tells callers apart by connection state shares that state with `erpl_idoc_inherit_states`, and
+  refuses query arguments with `erpl_idoc_query_arguments = false`:
+  [Embedding erpl_idoc in a service](docs/guides/05-files-and-formats.md#embedding-erpl_idoc-in-a-service).
 - `sap_idoc_read_segment`'s column names are lower-case. `sap_idoc_read_fields` returns `field_name`
   as the dictionary spells it.
 
@@ -477,7 +473,8 @@ CI. Silence it with `SET datazoo_banner = false;` or `DATAZOO_NO_BANNER=1`.
 `erpl_idoc` collects **anonymous, opt-out** usage telemetry (extension/DuckDB version,
 OS/arch, and which functions are invoked) so we know what to keep working. **No IDoc
 content, file paths, connection details, or personal data are ever collected.** Disable
-it at any time:
+it at any time; the switch acts on the whole process, and `DATAZOO_DISABLE_TELEMETRY=1` keeps
+it off from the first event:
 
 ```sql
 SET erpl_telemetry_enabled = FALSE;   -- turn telemetry off
