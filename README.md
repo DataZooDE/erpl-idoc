@@ -3,7 +3,7 @@
 [![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
 [![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1%20%7C%201.5.6-green.svg)](https://duckdb.org)
 [![Community Extension](https://img.shields.io/badge/DuckDB-Community%20Extension-informational.svg)](https://duckdb.org/community_extensions/)
-[![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
+[![Build](https://github.com/DataZooDE/erpl-idoc/actions/workflows/MainDistributionPipeline.yml/badge.svg?branch=main)](https://github.com/DataZooDE/erpl-idoc/actions/workflows/MainDistributionPipeline.yml)
 
 # ERPL IDoc — SAP IDocs in DuckDB: read, build, validate, send, monitor
 
@@ -18,6 +18,10 @@ master data. It covers an IDoc's whole life:
 
 Reading, building, validating and converting work offline. Sending and monitoring compose with
 [`erpl_rfc`](https://github.com/DataZooDE/erpl), part of the same **erpl** SAP family.
+
+**What it doesn't do:** receive SAP's outbound IDocs over RFC (read them from a file port or EDID4
+instead), convert to or from X12/EDIFACT, or check business rules (those stay your own SQL). See
+[Scope and limits](#-scope-and-limits).
 
 > **🤖 Using an AI assistant?** erpl-idoc ships a [Claude Code plugin](#-claude-code-plugin): seven skills
 > organised by task (read a folder of IDocs, build outbound IDocs, find out why SAP rejects a file, send and
@@ -123,7 +127,7 @@ SELECT idoctyp, count(*) AS idocs FROM sap_idoc_read_control('inbox/*.idoc') GRO
 | [2 · Dictionaries and segment trees](docs/guides/02-dictionaries.md) | where field names, types and the segment tree come from; from SAP or by hand |
 | [3 · Building IDocs](docs/guides/03-building-idocs.md) | from business rows to a validated file, step by step |
 | [4 · Sending and monitoring](docs/guides/04-sending-and-monitoring.md) | exactly-once delivery into SAP; status, messages and stored data, incrementally |
-| [5 · Files and formats](docs/guides/05-files-and-formats.md) | framing, code pages, IDoc-XML, archives, damaged files |
+| [5 · Files and formats](docs/guides/05-files-and-formats.md) | framing, code pages, IDoc-XML, archives, damaged files; [embedding erpl_idoc in a service](docs/guides/05-files-and-formats.md#embedding-erpl_idoc-in-a-service) |
 
 **Examples:** complete scenarios that check themselves, run by `make examples` like tests.
 
@@ -511,7 +515,23 @@ kept as files; [guide 2](docs/guides/02-dictionaries.md) shows both ways, from S
 
 ---
 
-## ⬆️ Upgrading from v2026.11.x
+## ⬆️ Upgrading
+
+Every release's changes are in the [CHANGELOG](CHANGELOG.md).
+
+### From v2026.12.15
+
+- The dictionary-driven functions (`sap_idoc_read_fields`, `sap_idoc_read_segment`,
+  `sap_idoc_decode`, `sap_idoc_decode_fields`, `sap_idoc_validate`, `sap_idoc_to_xml`) report a
+  segment that SAP's file port wrote under its **definition** (`Z2MARAM000`, `E2EDK01005`) by its
+  **type** (`Z1MARAM`, `E1EDK01`), as EDID4 and IDoc-XML do. Such records used to come back as unknown
+  segments; a filter or join on the definition name (`segnam = 'E2EDK01005'`) now matches nothing
+  there, so filter on the type. `sap_idoc_read` and `sap_idoc_read_raw` still show `SEGNAM` as written.
+- A dictionary or structure argument written as a query must be exactly one `SELECT`; one with a `;`
+  or a second statement is refused. `erpl_idoc_query_arguments = false` refuses query arguments
+  altogether ([Embedding erpl_idoc in a service](docs/guides/05-files-and-formats.md#embedding-erpl_idoc-in-a-service)).
+
+### From v2026.11.x
 
 - `sap_idoc_encode_control` takes a STRUCT of the fields to set, or a LIST of **all 36** fields;
   a shorter list, which earlier releases padded, is an error, so a value cannot land in the wrong
@@ -551,7 +571,9 @@ Issues and PRs are welcome. The engineering norm here is **TDD with no mocks**: 
 works end to end against a real SAP system. Documentation is held to the same standard:
 - every SQL block in the README and `docs/` runs under `make check_docs`;
 - every example checks itself under `make examples`;
-- every `sap_idoc_*` name the docs mention exists.
+- every `sap_idoc_*` name and setting the docs mention exists;
+- every relative link and anchor in the markdown resolves (`make check_links`);
+- the plugin's version is the newest release in the [CHANGELOG](CHANGELOG.md).
 
 ## 💬 Feedback
 

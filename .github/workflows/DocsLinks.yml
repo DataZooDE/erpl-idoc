@@ -1,0 +1,38 @@
+#
+# The cheap docs lane: every relative link and #anchor in the tracked markdown resolves.
+# Offline, no build, seconds -- so a docs-only PR gets its answer before the extension
+# build finishes. The SQL in the docs, the names they mention and the plugin's version
+# against CHANGELOG.md are checked by the docs-check job of MainDistributionPipeline.yml,
+# against the built extension.
+#
+name: Docs links
+on:
+  pull_request:
+    paths:
+      - '**/*.md'
+      - 'scripts/check_md_links.py'
+      - '.github/workflows/DocsLinks.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.md'
+      - 'scripts/check_md_links.py'
+      - '.github/workflows/DocsLinks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  links:
+    name: Markdown links and anchors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check relative links and anchors
+        run: python3 scripts/check_md_links.py
