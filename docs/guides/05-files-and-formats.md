@@ -143,6 +143,23 @@ when reading: `sap_idoc_validate` reports them (`numc_invalid`).
 for byte. A line-framed file needs the same `framing` on the way out, and a file port's
 segment-length lines also the `dict`, to come back identical.
 
+Between flat and IDoc-XML (`flat → xml → flat`, and `xml → flat`) the result is identical byte for
+byte for IDocs that are:
+- of one basic type and canonically numbered: sequential `SEGNUM`, `PSGNUM` consistent with the
+  hierarchy, the data records' `MANDT`/`DOCNUM` equal to the control record's, fixed-width framing;
+- fully described by the dictionary, whose fields cover the `SDATA` bytes in use.
+
+The XML form carries only the dictionary's fields and trims trailing blanks; the flat side is
+rebuilt with recomputed `SEGNUM`/`PSGNUM`. So `SDATA` bytes no field covers, and XML elements the
+dictionary doesn't know for a known segment, are dropped without error. A segment missing from the
+dictionary altogether raises an error naming the document and segment when it has data; it is never
+silently emptied. Segments without data convert regardless.
+
+IDocs written by `erpl_idoc`, including ones converted from XML, were accepted by SAP inbound
+processing on an A4H trial system (`IDOC_INBOUND_WRITE_TO_DB`, through a small ABAP helper in
+`test/e2e/` that first normalizes the document number, `MANDT`, `DIRECT` and `STATUS`), not mocks.
+That is one SAP release and a handful of IDoc types, not a certification.
+
 ## Embedding erpl_idoc in a service
 
 A service that runs erpl_idoc for its users (an API, a gateway, a multi-tenant notebook host)

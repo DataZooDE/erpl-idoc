@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="200" viewBox="0 0 960 200" role="img" aria-label="IDoc files, IDoc-XML and the IDocs stored in SAP are read into typed DuckDB tables, and business tables are written out as IDoc files, IDoc-XML, or sent into SAP exactly once">
+  <title>ERPL IDoc: SAP IDocs in DuckDB, in plain SQL</title>
+  <!-- erpl design system, as erpl-edi's header: warm cream, hard 2px black borders, 6px corners, gold
+       highlights, teal connections, code as a dark terminal block -->
+  <rect x="1" y="1" width="958" height="198" rx="8" fill="#FFF8E1" stroke="#000000" stroke-width="2"/>
+  <g font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1A1A1A">
+    <!-- in -->
+    <g stroke="#000000" stroke-width="2">
+      <rect x="24" y="22" width="156" height="26" rx="6" fill="#FDD835"/>
+      <rect x="24" y="56" width="156" height="26" rx="6" fill="#FDD835"/>
+      <rect x="24" y="90" width="156" height="26" rx="6" fill="#FFFDE7"/>
+      <rect x="24" y="124" width="156" height="26" rx="6" fill="#FFFDE7"/>
+      <rect x="24" y="158" width="156" height="26" rx="6" fill="#FFFDE7"/>
+    </g>
+    <text x="102" y="40" text-anchor="middle">IDoc files · archives</text>
+    <text x="102" y="74" text-anchor="middle">IDoc-XML</text>
+    <text x="102" y="108" text-anchor="middle">SAP: EDIDC · EDID4</text>
+    <text x="102" y="142" text-anchor="middle">Code pages · Unicode</text>
+    <text x="102" y="176" text-anchor="middle">Business tables</text>
+
+    <!-- read -->
+    <path d="M192 103 H258" stroke="#00897B" stroke-width="3" fill="none"/>
+    <path d="M256 95 L270 103 L256 111 Z" fill="#00897B"/>
+    <text x="229" y="92" text-anchor="middle" font-size="12" fill="#00897B" font-family="SF Mono, Consolas, Menlo, monospace">read_*</text>
+
+    <!-- typed segments, as a terminal block -->
+    <rect x="282" y="22" width="396" height="162" rx="10" fill="#0D1117" stroke="#000000" stroke-width="2"/>
+    <rect x="283" y="23" width="394" height="24" rx="9" fill="#161B22"/>
+    <rect x="283" y="38" width="394" height="9" fill="#161B22"/>
+    <circle cx="298" cy="35" r="5" fill="#FF5F56"/><circle cx="314" cy="35" r="5" fill="#FFBD2E"/><circle cx="330" cy="35" r="5" fill="#27C93F"/>
+    <g font-family="SF Mono, Consolas, Menlo, monospace" font-size="12" font-weight="400">
+      <text x="296" y="68" fill="#7EE787">SELECT … FROM sap_idoc_read_segment(…)</text>
+      <g fill="#FFF100" font-weight="700">
+        <text x="296" y="94">airlineid</text><text x="386" y="94">connectid</text><text x="474" y="94">flightdate</text><text x="566" y="94">passname</text>
+      </g>
+      <g fill="#E6EDF3">
+        <text x="296" y="116">LH</text><text x="386" y="116">0400</text><text x="474" y="116">2026-07-15</text><text x="566" y="116">MUELLER</text>
+        <text x="296" y="136">LH</text><text x="386" y="136">0400</text><text x="474" y="136">2030-12-15</text><text x="566" y="136">Anna Müller</text>
+        <text x="296" y="156">LH</text><text x="386" y="156">0400</text><text x="474" y="156">2030-12-15</text><text x="566" y="156">Jörg Weiß</text>
+        <text x="296" y="176" fill="#6E7681">typed := true: DATE · TIME · DECIMAL</text>
+      </g>
+    </g>
+
+    <!-- write -->
+    <path d="M690 103 H756" stroke="#00897B" stroke-width="3" fill="none"/>
+    <path d="M754 95 L768 103 L754 111 Z" fill="#00897B"/>
+    <text x="727" y="92" text-anchor="middle" font-size="12" fill="#00897B" font-family="SF Mono, Consolas, Menlo, monospace">COPY · send</text>
+
+    <!-- out -->
+    <g stroke="#000000" stroke-width="2">
+      <rect x="780" y="39" width="156" height="26" rx="6" fill="#FDD835"/>
+      <rect x="780" y="73" width="156" height="26" rx="6" fill="#FDD835"/>
+      <rect x="780" y="107" width="156" height="26" rx="6" fill="#FFFDE7"/>
+      <rect x="780" y="141" width="156" height="26" rx="6" fill="#FFFDE7"/>
+    </g>
+    <text x="858" y="57" text-anchor="middle">IDoc file for SAP</text>
+    <text x="858" y="91" text-anchor="middle">Into SAP, exactly once</text>
+    <text x="858" y="125" text-anchor="middle">IDoc-XML</text>
+    <text x="858" y="159" text-anchor="middle">Validation findings</text>
+  </g>
+</svg>

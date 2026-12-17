@@ -2,7 +2,7 @@
 
 Every function and macro `erpl_idoc` registers, one section each: signature, parameters, output,
 errors, an example. The examples run against the sample files of the
-[quick start](../../README.md#-quick-start) (`make check_docs` runs them). The guides explain the
+[first query](../../README.md#your-first-query) (`make check_docs` runs them). The guides explain the
 tasks these functions serve; [settings.md](settings.md) lists the settings.
 
 `SELECT function_name, description, examples FROM duckdb_functions() WHERE function_name LIKE
