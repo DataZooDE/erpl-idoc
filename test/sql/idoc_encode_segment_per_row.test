@@ -1,0 +1,150 @@
+# name: test/sql/idoc_encode_segment_per_row.test
+# description: sap_idoc_encode_segment with the segment name from a column (each row by its own segment's
+#              definition) and values as a MAP(VARCHAR, VARCHAR) -- what a fields relation pivots into
+# group: [erpl_idoc]
+
+require erpl_idoc
+
+# Expected SDATA is computed by hand from test/fixtures/flight_ext_dict.csv:
+#   E1BPSBONEW   AIRLINEID 0+3 CHAR, CONNECTID 3+4 NUMC, FLIGHTDATE 7+8 DATS, CUSTOMERID 15+8 NUMC, CLASS 23+1,
+#                COUNTER 24+8, AGENCYNUM 32+8, PASSNAME 40+25 CHAR, PASSFORM 65+15, PASSBIRTH 80+8
+#   E1SBO_CRE    RESERVE_ONLY 0+1, TEST_RUN 1+1
+#   Z1ERPLBOOKX  TICKETREF 0+25 CHAR, FARE 25+17 CURR (2 decimals), PAYDATE 42+8 DATS
+statement ok
+CREATE TABLE segs AS SELECT * FROM (VALUES
+  (1, 'E1BPSBONEW',  MAP {'AIRLINEID': 'LH', 'CONNECTID': '400', 'FLIGHTDATE': '20301215', 'PASSNAME': 'Smith'}),
+  (2, 'E1SBO_CRE',   MAP {'TEST_RUN': 'X'}),
+  (3, 'Z1ERPLBOOKX', MAP {'ticketref': 'R-1', 'fare': '-12.5', 'paydate': '20261201'}),
+  (4, 'e1sbo_cre',   MAP {'RESERVE_ONLY': 'X', 'TEST_RUN': ''})
+) t(k, segnam, vals);
+
+# MAP values, segment name per row
+query IT
+SELECT k, '[' || rtrim(sap_idoc_encode_segment(segnam, vals, 'test/fixtures/flight_ext_dict.csv')) || ']'
+FROM segs ORDER BY k;
+----
+1	[LH 040020301215                         Smith]
+2	[ X]
+3	[R-1                      12.50-           20261201]
+4	[X]
+
+# every SDATA is the full 1000 characters
+query I
+SELECT count(*) FILTER (WHERE length(sap_idoc_encode_segment(segnam, vals, 'test/fixtures/flight_ext_dict.csv')) = 1000)
+FROM segs;
+----
+4
+
+# a per-row segment encodes like the constant-name call of the same segment
+query I
+SELECT sap_idoc_encode_segment(segnam, vals, 'test/fixtures/flight_ext_dict.csv')
+     = sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH', connectid: 400, flightdate: DATE '2030-12-15',
+                                               passname: 'Smith'}, 'test/fixtures/flight_ext_dict.csv')
+FROM segs WHERE k = 1;
+----
+true
+
+# a STRUCT with a per-row segment: each row uses the fields its segment has; the others must be NULL
+query IT
+SELECT k, '[' || rtrim(sap_idoc_encode_segment(segnam, v, 'test/fixtures/flight_ext_dict.csv')) || ']'
+FROM (VALUES
+  (1, 'E1BPSBONEW',  {airlineid: 'LH', connectid: 400, test_run: NULL, ticketref: NULL, fare: NULL}),
+  (2, 'E1SBO_CRE',   {airlineid: NULL, connectid: NULL, test_run: 'X', ticketref: NULL, fare: NULL}),
+  (3, 'Z1ERPLBOOKX', {airlineid: NULL, connectid: NULL, test_run: NULL, ticketref: 'R-1', fare: -12.5})
+) t(k, segnam, v) ORDER BY k;
+----
+1	[LH 0400]
+2	[ X]
+3	[R-1                      12.50-]
+
+# MAP values with a constant segment name
+query T
+SELECT '[' || rtrim(sap_idoc_encode_segment('Z1ERPLBOOKX', MAP {'FARE': '666'}, 'test/fixtures/flight_ext_dict.csv')) || ']';
+----
+[                         666.00]
+
+# round trip: the fields relation of a file, pivoted per record into a MAP, encodes back to the file's SDATA
+query I
+WITH f AS (SELECT document_key, segnum, segnam, map(list(field_name), list(value)) AS vals
+           FROM sap_idoc_read_fields('test/fixtures/flight.idoc', 'test/fixtures/flight_dict.csv') GROUP BY ALL)
+SELECT count(*) FILTER (WHERE rtrim(sap_idoc_encode_segment(f.segnam, f.vals, 'test/fixtures/flight_dict.csv')) = rtrim(s.sdata))
+       || '/' || count(*)
+FROM f JOIN sap_idoc_read('test/fixtures/flight.idoc') s USING (document_key, segnum);
+----
+2/2
+
+# many rows, alternating segments, across several vectors
+query I
+SELECT count(*) FILTER (WHERE rtrim(sap_idoc_encode_segment(CASE WHEN i % 2 = 0 THEN 'E1SBO_CRE' ELSE 'Z1ERPLBOOKX' END,
+                                    CASE WHEN i % 2 = 0 THEN MAP {'TEST_RUN': 'X'} ELSE MAP {'TICKETREF': 'T' || i} END,
+                                    'test/fixtures/flight_ext_dict.csv'))
+                              = CASE WHEN i % 2 = 0 THEN ' X' ELSE 'T' || i END)
+FROM range(5000) t(i);
+----
+5000
+
+# --- errors -------------------------------------------------------------------------
+# a segment the dictionary does not know
+statement error
+SELECT sap_idoc_encode_segment(segnam, MAP {'TEST_RUN': 'X'}, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES ('E1SBO_CRE'), ('ZNOPE')) t(segnam);
+----
+sap_idoc_encode_segment: segment ZNOPE is not in the dictionary
+
+# a NULL segment name
+statement error
+SELECT sap_idoc_encode_segment(segnam, MAP {'TEST_RUN': 'X'}, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES ('E1SBO_CRE'), (NULL)) t(segnam);
+----
+sap_idoc_encode_segment: segnam is NULL
+
+# a MAP key the row's segment does not have
+statement error
+SELECT sap_idoc_encode_segment(segnam, MAP {'AIRLINEID': 'LH'}, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES ('E1SBO_CRE')) t(segnam);
+----
+sap_idoc_encode_segment: E1SBO_CRE has no field AIRLINEID
+
+# a non-NULL STRUCT field the row's segment does not have
+statement error
+SELECT sap_idoc_encode_segment(segnam, {airlineid: 'LH'}, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES ('E1SBO_CRE')) t(segnam);
+----
+sap_idoc_encode_segment: E1SBO_CRE has no field AIRLINEID
+
+# the value checks apply per row, as with a constant name
+statement error
+SELECT sap_idoc_encode_segment(segnam, MAP {'TICKETREF': 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES ('Z1ERPLBOOKX')) t(segnam);
+----
+Z1ERPLBOOKX-TICKETREF: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' is 26 characters, the field holds 25
+
+# the dictionary stays constant
+statement error
+SELECT sap_idoc_encode_segment('E1SBO_CRE', MAP {'TEST_RUN': 'X'}, d)
+FROM (VALUES ('test/fixtures/flight_ext_dict.csv')) t(d);
+----
+dict must be constant
+
+# a MAP needs text keys
+statement error
+SELECT sap_idoc_encode_segment('E1SBO_CRE', MAP {1: 'X'}, 'test/fixtures/flight_ext_dict.csv');
+----
+values must be a STRUCT or a MAP with VARCHAR keys
+
+# --- sap_idoc_encode_segment_error: the same reasons per row, no error -------------
+query IT
+SELECT k, sap_idoc_encode_segment_error(segnam, vals, 'test/fixtures/flight_ext_dict.csv')
+FROM (VALUES
+  (1, 'E1SBO_CRE', MAP {'TEST_RUN': 'X'}),
+  (2, 'ZNOPE',     MAP {'TEST_RUN': 'X'}),
+  (3, NULL,        MAP {'TEST_RUN': 'X'}),
+  (4, 'E1SBO_CRE', MAP {'AIRLINEID': 'LH'}),
+  (5, 'Z1ERPLBOOKX', MAP {'FARE': 'abc'})
+) t(k, segnam, vals) ORDER BY k;
+----
+1	NULL
+2	sap_idoc_encode_segment: segment ZNOPE is not in the dictionary
+3	sap_idoc_encode_segment: segnam is NULL
+4	sap_idoc_encode_segment: E1SBO_CRE has no field AIRLINEID
+5	sap_idoc_encode_segment: Z1ERPLBOOKX-FARE: 'abc' is not a number (CURR)

@@ -12,7 +12,7 @@ statement ok
 CREATE OR REPLACE TABLE recs AS SELECT * FROM sap_idoc_read_raw('test/fixtures/idocs/${t}.idoc');
 
 query I
-WITH a AS (SELECT * FROM sap_idoc_decode_fields('recs', 'test/fixtures/idocs/${t}.dict.csv')),
+WITH a AS (SELECT * EXCLUDE (record_index) FROM sap_idoc_decode_fields('recs', 'test/fixtures/idocs/${t}.dict.csv')),
      b AS (SELECT * FROM sap_idoc_read_fields('test/fixtures/idocs/${t}.idoc', 'test/fixtures/idocs/${t}.dict.csv'))
 SELECT (SELECT count(*) FROM (SELECT * FROM a EXCEPT ALL SELECT * FROM b)) +
        (SELECT count(*) FROM (SELECT * FROM b EXCEPT ALL SELECT * FROM a)) = 0 AND (SELECT count(*) FROM a) > 0;
@@ -21,13 +21,13 @@ true
 
 endloop
 
-# the same columns, in the same order, as sap_idoc_read_fields
+# the same columns, in the same order, as sap_idoc_read_fields; the input's other columns follow
 query T
 SELECT string_agg(column_name, ',' ORDER BY ordinal) FROM (
   SELECT column_name, row_number() OVER () AS ordinal
   FROM (DESCRIBE SELECT * FROM sap_idoc_decode_fields('recs', 'test/fixtures/idocs/WPUWBW01.dict.csv')));
 ----
-document_key,segnum,psgnum,hlevel,segnam,field_pos,field_name,datatype,value
+document_key,segnum,psgnum,hlevel,segnam,field_pos,field_name,datatype,value,record_index
 
 # the source encoding is honoured, as by the file readers
 statement ok

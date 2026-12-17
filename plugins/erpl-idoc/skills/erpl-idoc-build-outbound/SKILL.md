@@ -2,7 +2,7 @@
 name: erpl-idoc-build-outbound
 description: >
   Building IDoc files SAP accepts from business rows, offline in SQL: sap_idoc_encode_segment(segnam,
-  values STRUCT, dict) and sap_idoc_encode_segment_error for per-row rejections, sap_idoc_number(table,
+  values STRUCT or MAP, dict; segnam constant or per row) and sap_idoc_encode_segment_error for per-row rejections, sap_idoc_number(table,
   structure) for SEGNUM/PSGNUM/HLEVEL, sap_idoc_encode_control({idoctyp, mestyp, sndprn, rcvprn, arckey, …}),
   sap_idoc_encode_data_record, a check with sap_idoc_validate, and COPY … (FORMAT sap_idoc, framing 'lf', dict,
   file_column, record_order, OVERWRITE / OVERWRITE_OR_IGNORE / APPEND, WRITE_EMPTY_FILE false). Use when
@@ -36,6 +36,10 @@ a **control record** per IDoc plus a data record per segment (`sap_idoc_encode_c
 3. **Struct field names are checked at bind time.** A field the segment does not have (`passnam`) or a
    segment the dictionary does not have fails the whole query (Binder Error) — it is a typo in your SQL,
    not a bad row. `…_error` returns that same message as every row's reason instead of failing.
+   With the segment name from a column (`sap_idoc_encode_segment(segnam, …)`), each row is encoded by its
+   own segment and these checks move to the row: an unknown or NULL segment, or a non-NULL field the row's
+   segment lacks, is that row's error. Fields that come as rows (a fields relation) encode as a MAP:
+   `sap_idoc_encode_segment(segnam, map(list(field_name), list(value)), dict)` grouped per segment.
 4. **Amounts kept as CHAR take text.** WPUBON01 and many BAPI segments hold quantities and amounts as `CHAR`:
    pass `printf('%.2f', amount)` or a `DECIMAL`. A `DOUBLE` is refused, because `0.1 + 0.2` would be written
    as `0.30000000000000004`.

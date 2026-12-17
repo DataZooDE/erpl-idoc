@@ -82,11 +82,12 @@ SELECT sap_idoc_encode_segment('E1NOSUCH', {a: 'x'}, 'test/fixtures/flight_dict.
 ----
 segment E1NOSUCH is not in the dictionary
 
-# the segment and the dictionary are fixed per call site, so the dictionary is read once
+# the dictionary is fixed per call site, so it is read once; the segment may come from a column
+# (test/sql/idoc_encode_segment_per_row.test)
 statement error
-SELECT sap_idoc_encode_segment(s, {airlineid: 'LH'}, 'test/fixtures/flight_dict.csv') FROM (VALUES ('E1BPSBONEW')) t(s);
+SELECT sap_idoc_encode_segment('E1BPSBONEW', {airlineid: 'LH'}, d) FROM (VALUES ('test/fixtures/flight_dict.csv')) t(d);
 ----
-segnam and dict must be constant
+dict must be constant
 
 # --- #63: numbers and dates that would arrive wrong ----------------------------------------------
 # a DOUBLE in a text field would carry float noise (0.30000000000000004) into the IDoc

@@ -290,6 +290,8 @@ struct DecodeRecordsBindData : public TableFunctionData {
 	idx_t key_col = DConstants::INVALID_INDEX;
 	idx_t type_col = DConstants::INVALID_INDEX;
 	idx_t raw_col = DConstants::INVALID_INDEX;
+	// R1: the input's other columns, appended after the nine decoded ones in the input's order
+	vector<idx_t> pass_cols;
 };
 
 // Where the in-out function is within the current input chunk: one data record yields one
@@ -335,13 +337,32 @@ unique_ptr<FunctionData> DecodeRecordsBind(ClientContext &context, TableFunction
 	bind->fields_by_seg = LoadRules(context, "sap_idoc_decode_fields", input.inputs[1].GetValue<string>(), "", false);
 	bind->segment_names =
 	    LoadSegmentNames(context, input.inputs[1].GetValue<string>(), "sap_idoc_decode_fields");
-	for (auto name : {"document_key", "segnum", "psgnum", "hlevel", "segnam", "field_pos", "field_name", "datatype",
-	                  "value"}) {
+	static const char *const decoded[] = {"document_key", "segnum",     "psgnum",   "hlevel", "segnam",
+	                                      "field_pos",    "field_name", "datatype", "value"};
+	for (auto name : decoded) {
 		names.emplace_back(name);
 	}
 	return_types = {LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::INTEGER,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR};
+	// R1: every other input column follows (filename, record_index, ...), so records of several files
+	// with the same document_key stay apart. The columns read (record_type, raw_record) are not
+	// repeated; on a name clash the decoded column wins and the input's column is dropped.
+	for (idx_t col = 0; col < input_names.size(); col++) {
+		if (col == bind->key_col || col == bind->type_col || col == bind->raw_col) {
+			continue;
+		}
+		bool clash = false;
+		for (auto name : decoded) {
+			clash = clash || StringUtil::CIEquals(input_names[col], name);
+		}
+		if (clash) {
+			continue;
+		}
+		bind->pass_cols.push_back(col);
+		names.emplace_back(input_names[col]);
+		return_types.push_back(input.input_table_types[col]);
+	}
 	return std::move(bind);
 }
 
@@ -366,6 +387,8 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 	auto types = UnifiedVectorFormat::GetData<string_t>(type_f);
 	auto keys = duckdb_compat::FlatData<int64_t>(output.data[0]);
 	auto field_pos = duckdb_compat::FlatData<int32_t>(output.data[5]);
+	// the input row of each output row, for the passed-through columns
+	SelectionVector from_row(STANDARD_VECTOR_SIZE);
 	idx_t out = 0;
 	while (state.row < input.size() && out < STANDARD_VECTOR_SIZE) {
 		if (!state.have_record) {
@@ -433,6 +456,7 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 		idx_t nfields = known ? it->second.size() : 1;
 		while (state.field < nfields && out < STANDARD_VECTOR_SIZE) {
 			keys[out] = state.key;
+			from_row.set_index(out, state.row);
 			PutStr(output.data[1], out, state.segnum);
 			PutStr(output.data[2], out, state.psgnum);
 			PutStr(output.data[3], out, state.hlevel);
@@ -478,6 +502,9 @@ OperatorResultType DecodeRecordsInOut(ExecutionContext &context, TableFunctionIn
 			state.row++;
 			state.have_record = false;
 		}
+	}
+	for (idx_t i = 0; i < bind.pass_cols.size(); i++) {
+		VectorOperations::Copy(input.data[bind.pass_cols[i]], output.data[9 + i], from_row, out, 0, 0);
 	}
 	duckdb_compat::SetChildCardinality(output, out);
 	if (state.row < input.size()) {
@@ -669,7 +696,8 @@ void RegisterIdocDecodeFunctions(ExtensionLoader &loader) {
 	    loader, std::move(records),
 	    "Internal to sap_idoc_decode_fields; may change without notice. Decodes every field of every data "
 	    "record of a relation with the shape of sap_idoc_read_raw "
-	    "(document_key, record_type, raw_record) into the long rows sap_idoc_read_fields returns. Takes the "
+	    "(document_key, record_type, raw_record) into the long rows sap_idoc_read_fields returns, followed by the "
+	    "relation's other columns (a decoded column wins a name clash). Takes the "
 	    "relation as a subquery; sap_idoc_decode_fields(rel, dict) takes a table name.",
 	    {"SELECT * FROM __erpl_idoc_decode_records((SELECT * FROM sap_idoc_read_raw('flight.idoc')), 'dict.csv')"},
 	    {"rel", "dict"});
