@@ -23,6 +23,15 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
   `MAP(VARCHAR, …)` of field name to value, so a fields relation encodes back with
   `map(list(field_name), list(value))` per segment. `dict` must still be a constant.
 
+### Fixed
+- **A records argument that is a query is read as a query, even with a `/` in it.**
+  `sap_idoc_decode_fields`, `sap_idoc_validate` and `sap_idoc_send_records` took
+  `'(SELECT * FROM sap_idoc_read_raw(''dir/x.idoc''))'`, a division or a `'a/b'` string for a file
+  path ("no files match the pattern"). The rule is now: text that starts with `(` or ends with `)`
+  (blanks around it ignored) is a query; otherwise a file by its extension, glob or directory;
+  otherwise a table or view name. A file path that starts with `(` or ends with `)` is given as a
+  one-element LIST (`['(2026)/x.idoc']`).
+
 ## [2026.12.17] - 2026-12-17
 
 ### Fixed
