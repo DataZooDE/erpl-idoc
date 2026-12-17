@@ -141,8 +141,10 @@ SELECT idoctyp, count(*) AS idocs FROM sap_idoc_read_control('inbox/*.idoc') GRO
 | [Code pages](examples/06_code_pages/) | files from non-Unicode SAP, Windows tools and Unicode file ports |
 | [The job against SAP](examples/live/) | dictionary from SAP; sending exactly once through a crash; monitoring with a watermark |
 
-Every function also documents itself: `SELECT function_name, description, examples FROM
-duckdb_functions() WHERE function_name LIKE 'sap_idoc_%'`.
+**Reference:** [every function](docs/reference/functions.md) (signature, parameters, output,
+errors, an example) and [every setting](docs/reference/settings.md). Every function also documents
+itself: `SELECT function_name, description, examples FROM duckdb_functions() WHERE function_name
+LIKE 'sap_idoc_%'`.
 
 ---
 
@@ -182,52 +184,31 @@ For SAP tables, function modules and connection setup, add erpl's own plugin:
 
 ## 📖 Function reference
 
+One line per function here; the **[function reference](docs/reference/functions.md)** has each one's
+signature, parameters, output columns, errors and an example, and the
+**[settings reference](docs/reference/settings.md)** every setting.
+
 An argument that names a dictionary, a structure or a table of records is a **file** when it ends
-in `.csv`, `.csv.gz`, `.tsv`, `.parquet` or `.json` (in any case) -- or, for records, `.idoc`,
-`.txt`, `.dat`, a glob, or any path with a directory (`./po.edi`) -- and otherwise a **table or
-view** name. A name that is neither is refused, never run as SQL. A dictionary or structure argument
-may also be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`: it must be exactly one `SELECT`
-(anything after a `;` is refused, never run), and it runs as written, so pass only SQL you wrote
-yourself. A host that passes arguments its users typed sets `erpl_idoc_query_arguments = false`, which
-refuses every query argument.
+in `.csv`, `.parquet`, `.json` (or, for records, `.idoc`, a glob, a path with a directory), and
+otherwise a **table or view**. A dictionary or structure argument may also be a query in parentheses,
+`'(SELECT * FROM my_dict WHERE …)'`, exactly one `SELECT`
+([details](docs/reference/functions.md#arguments-shared-by-many-functions)).
 
 ### Reading
 
 | Function | What you get |
 |---|---|
-| `sap_idoc_read(path [, framing, lenient, encoding])` | generic long rows: `document_key, docnum, segnum, segnam, psgnum, hlevel, mandt, sdata` |
-| `sap_idoc_read_control(path [, …])` | the control record, all 36 `EDI_DC40` fields as named text columns (flat **or** XML) |
-| `sap_idoc_read_segment(path, segnam, dict [, typed, strict, …])` | named columns for one segment type, sliced from `SDATA` per the dictionary (`VARCHAR`; `typed := true` for `DATE`/`TIME`/`DECIMAL`) |
-| `sap_idoc_read_fields(path, dict [, include_unknown, …])` | **every field of every record** in one call, as long rows: `document_key, segnum, psgnum, hlevel, segnam, field_pos, field_name, datatype, value` |
-| `sap_idoc_read_raw(path [, …])` | one row per physical record with exact bytes, the byte-exact writer source |
-| `sap_idoc_read_xml(path)` | generic long rows from an IDoc-XML file (self-describing; no dictionary) |
+| [`sap_idoc_read`](docs/reference/functions.md#sap_idoc_read) | one row per data record: `document_key, docnum, segnum, segnam, psgnum, hlevel, mandt, sdata` |
+| [`sap_idoc_read_control`](docs/reference/functions.md#sap_idoc_read_control) | one row per IDoc: all 36 `EDI_DC40` fields (flat **or** XML) |
+| [`sap_idoc_read_segment`](docs/reference/functions.md#sap_idoc_read_segment) | one segment type as named columns, `VARCHAR` or (`typed := true`) `DATE`/`TIME`/`DECIMAL` |
+| [`sap_idoc_read_fields`](docs/reference/functions.md#sap_idoc_read_fields) | **every field of every record** in one call, as long rows |
+| [`sap_idoc_read_raw`](docs/reference/functions.md#sap_idoc_read_raw) | one row per physical record with its exact bytes, the byte-exact writer source |
+| [`sap_idoc_read_xml`](docs/reference/functions.md#sap_idoc_read_xml) | generic long rows from an IDoc-XML file, no dictionary needed |
 
-Records that are already **in a table** (built in SQL, pulled from SAP, taken from a queue) decode
-the same way as a file:
-
-| Function | What you get |
-|---|---|
-| `sap_idoc_decode_fields(rel, dict [, encoding])` | the long rows of `sap_idoc_read_fields`, for a table or file shaped like `sap_idoc_read_raw` (`document_key, record_type, raw_record`) |
-| `sap_idoc_decode(segnam, sdata, dict [, typed [, strict]])` | one segment's `SDATA` as a `STRUCT`: the columns `sap_idoc_read_segment` returns, typed alike. It slices `sdata` as `segnam`'s fields without checking that the record is one: filter on the segment name first (`WHERE segnam = …`) |
-| `sap_idoc_control_fields(raw_record [, encoding])` / `sap_idoc_data_fields(…)` | a record's `EDI_DC40` / `EDI_DD40` fields as a `STRUCT` |
-
-Parameters of the flat-file readers:
-- `framing`: `'fixed'` \| `'lf'` \| `'crlf'`, detected when omitted;
-- `lenient := true` reads the complete records of a truncated file;
-- `encoding`: `'utf-8'` (default), `'latin-1'`, `'cp1252'` or `'ascii'`;
-- `filename := true` adds the source file;
-- `sap_idoc_read_fields` also takes `include_unknown := false`, which drops segments the dictionary
-  doesn't describe.
-
-Each flat-file reader takes a path, a glob, or a `LIST` of paths, and reads in parallel in
-constant memory: a glob or list one thread per file, and, when a scan has fewer files than
-threads, a large file (from twice `erpl_idoc_split_size`, `'32MiB'`, on) several threads at once,
-in ranges cut where an IDoc starts.
-The readers keep the order of the files and their records, so a `COPY` or `CREATE TABLE AS`
-keeps it too (unless `SET preserve_insertion_order = false`). `document_key` numbers the IDocs
-**within each file**, so across files join on `(filename, document_key)`. The readers return SAP's
-`segnum`, `psgnum` and `hlevel` as the text the file holds (`'000002'`); `sap_idoc_validate` and
-`sap_idoc_number` return them as integers:
+The flat-file readers take a path, a glob or a `LIST` of paths, read in parallel and in constant
+memory, and keep file and record order. `document_key` restarts in every file: join on
+`(filename, document_key)`. [Typed fields](docs/reference/functions.md#typed-fields) lists the type
+mapping.
 
 ```sql
 SELECT regexp_extract(c.filename, '[^/]+$') AS file, c.document_key, c.idoctyp, s.passname
@@ -236,173 +217,77 @@ JOIN sap_idoc_read_segment('inbox/*.idoc', 'E1BPSBONEW', 'flight.dict.csv', file
   USING (filename, document_key);
 ```
 
-Remote stores work through DuckDB's filesystems, once `httpfs` (or the Azure or GCS extension)
-is loaded and a secret is set:
+Records that are already **in a table** (built in SQL, pulled from SAP, taken from a queue) decode
+the same way as a file:
 
-```sql
-SELECT filename, idoctyp FROM sap_idoc_read_control('s3://bucket/idocs/*.idoc', filename := true);
-```
-
-The XML functions (`sap_idoc_read_xml`, `sap_idoc_to_xml`, `sap_idoc_xml_to_records`) take **one
-path** (no glob or list). `sap_idoc_read_xml` and `sap_idoc_xml_to_records` read it one IDoc at a
-time, so its size does not matter; `sap_idoc_to_xml` returns the whole document as one value.
-
-#### Typed fields
-
-| Dictionary `datatype` | Column type with `typed := true` |
+| Function | What you get |
 |---|---|
-| `DATS` | `DATE` (blank and `00000000` → `NULL`; year `0000` is invalid) |
-| `TIMS` | `TIME` (blank → `NULL`; `000000` is midnight, `240000` is invalid) |
-| `DEC`, `CURR`, `QUAN` | `DECIMAL(max(length, decimals+1), decimals)` when the dictionary has `decimals` for the field, otherwise `VARCHAR`. Fields wider than 38 digits stay `VARCHAR` |
-| `NUMC`, `CHAR`, `LANG`, `UNIT`, `CUKY`, everything else | `VARCHAR`. `NUMC` stays text because leading zeros matter in keys |
-
-`sap_idoc_dictionary` fills `decimals` from each field's domain, so a dictionary read from SAP
-gives real `DECIMAL`s:
-
-```sql
-SELECT field_name, datatype, decimals FROM 'billing.dict.csv' WHERE datatype = 'DEC' AND decimals > 0 LIMIT 3;
-```
-
-DECIMAL text is read as written:
-- an explicit point (`1234.50`), an optional sign, and SAP's trailing minus (`5.000-`) are
-  understood;
-- there is no implied point: `5` is `5.00`;
-- exponents, thousands separators, and more fractional digits than `decimals` are invalid. Values
-  are never rounded.
-
-An invalid value stops the query with an error naming the field, value, segment, document and
-file. `strict := false` reads it as `NULL` instead.
+| [`sap_idoc_decode_fields`](docs/reference/functions.md#sap_idoc_decode_fields) | the long rows of `sap_idoc_read_fields`, for a table shaped like `sap_idoc_read_raw` |
+| [`sap_idoc_decode`](docs/reference/functions.md#sap_idoc_decode) | one segment's `SDATA` as a `STRUCT` of named, optionally typed fields |
+| [`sap_idoc_control_fields`](docs/reference/functions.md#sap_idoc_control_fields) | a control record's `EDI_DC40` fields as a `STRUCT` |
+| [`sap_idoc_data_fields`](docs/reference/functions.md#sap_idoc_data_fields) | a data record's `EDI_DD40` fields as a `STRUCT` |
 
 ### Writing and building
+
+| Function | Produces |
+|---|---|
+| [`COPY … (FORMAT sap_idoc)`](docs/reference/functions.md#copy--format-sap_idoc) | an IDoc file, fixed-width or one record per line; or one file per group (`file_column`) in one COPY |
+| [`sap_idoc_encode_segment`](docs/reference/functions.md#sap_idoc_encode_segment) | `SDATA` from **typed values**, matched to the dictionary by field name; never a silent cut |
+| [`sap_idoc_encode_segment_error`](docs/reference/functions.md#sap_idoc_encode_segment_error) | why `sap_idoc_encode_segment` would reject a row, or NULL |
+| [`sap_idoc_number`](docs/reference/functions.md#sap_idoc_number) | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree |
+| [`sap_idoc_encode_data_record`](docs/reference/functions.md#sap_idoc_encode_data_record) | an `EDI_DD40` data record |
+| [`sap_idoc_encode_control`](docs/reference/functions.md#sap_idoc_encode_control) | an `EDI_DC40` control record from a STRUCT of the fields to set |
+| [`sap_idoc_encode_sdata`](docs/reference/functions.md#sap_idoc_encode_sdata) | `SDATA` from raw slices |
 
 ```text
 COPY (<one BLOB/VARCHAR column of records, in file order>)
   TO 'file.idoc' (FORMAT sap_idoc [, framing 'fixed'|'lf'|'crlf'] [, dict '<dictionary>'] [, validate true])
 ```
 
-With `framing 'lf'` and a `dict`, each data record is written only as long as its segment: what
-SAP's file port writes, and the only shape that holds multi-byte UTF-8 text. `validate` (on by
-default) checks each record's **width**, nothing more. Check IDocs with `sap_idoc_validate` before
-writing them. A NULL record is always an error, never skipped, and so is a line break inside a
-record written with `framing 'lf'` or `'crlf'`: it would split the record.
-
-One file per group -- per store and day, per partner -- comes from a single COPY: `file_column`
-names each record's file inside the target directory, `record_order` (optional; one or more integer
-columns) orders the records within a file. `record_index` restarts in every IDoc, so a file that
-holds several IDocs is ordered by `(document_key, record_index)`:
-
-```text
-COPY (SELECT store || '_' || day || '.idoc' AS file, document_key, record_index, raw_record FROM outbound)
-  TO 'out' (FORMAT sap_idoc, file_column 'file', record_order (document_key, record_index))
-```
-
-The target directory is treated as DuckDB treats it for a Parquet or JSON COPY with `PARTITION_BY`:
-a directory with files in it is refused, unless `OVERWRITE` (it then holds only what this COPY
-wrote), `OVERWRITE_OR_IGNORE` (other files stay, a file of the same name is replaced) or `APPEND`
-(other files stay, an existing name is an error). For a port folder that already holds files, that
-is `OVERWRITE_OR_IGNORE` or `APPEND`. File names must be plain names, and two that differ only in
-case are refused (one file on Windows and macOS). The target must be a local directory.
-
-The input needs no sort: the records are spooled by file and the files are written at the end,
-sorted in `erpl_idoc_copy_sort_memory` (`'256MiB'`) of memory at a time; a larger group is sorted in
-runs on disk. Without `record_order` a file's records keep the order they arrive in, which is file
-order when they come from a reader. Each file is written under a hidden temporary name
-(`.<name>.erpl_idoc.tmp`) and renamed into place only when all are written, so a COPY that fails
-while writing publishes nothing. The renames themselves are one at a time: a failure there (a disk
-error, a locked file) can leave some files published.
-
-DuckDB's `PARTITION_BY` writes the same bytes into Hive folders (`out/store=S001/data_0.idoc`), but
-needs the records sorted first.
-
-A COPY of zero records writes an empty file, as every DuckDB COPY does. Add DuckDB's
-`WRITE_EMPTY_FILE false` and it writes none, so a scheduled rerun with nothing to send drops nothing
-into the port folder.
-
-| Function | Produces |
-|---|---|
-| `sap_idoc_encode_segment(segnam, values STRUCT, dict)` | `SDATA` from **typed values**, matched to the dictionary by field name: `DATE`→`YYYYMMDD`, `TIME`→`HHMMSS`, NUMC zero-padded, `DEC`/`CURR`/`QUAN` as SAP writes them, a `BOOLEAN` in a CHAR(1) flag as `X` or blank (it reads back as that text), text placed by character. A value too long, with too many decimals, for an unknown field, or with a control character (a line break, TAB) is an error, never a silent cut. Pass amounts as `DECIMAL`: a `CHAR` field refuses a DOUBLE, whose text would carry float noise (`0.30000000000000004`) |
-| `sap_idoc_number(table, structure)` | `segnum`, `psgnum` and `hlevel` for every segment, from the segment tree. `table` (a name) needs `document_key`, `ord` and `segnam`. Its output rows come in no particular order: `ORDER BY document_key, segnum` where order matters |
-| `sap_idoc_encode_segment_error(segnam, values STRUCT, dict)` | why `sap_idoc_encode_segment` would reject a row: NULL when it encodes, otherwise the same message the encode raises (an unknown field or segment included). Keep the rows where it is NULL and report the others with their reason, instead of one bad value stopping the batch (`TRY()` would lose the reason) |
-| `sap_idoc_encode_data_record(segnam, mandt, docnum, segnum, psgnum, hlevel, sdata)` | an `EDI_DD40` record; a value that does not fit its field is an error |
-| `sap_idoc_encode_control(values)` | an `EDI_DC40` record from a STRUCT of the fields to set by name (`{idoctyp: …, mestyp: …, sndprn: …, arckey: …}`; `credat` takes a DATE, `cretim` a TIME, the rest stay blank) or a LIST of all 36 fields in order. A value too long for its field, a list of another length or an unknown field is an error |
-| `sap_idoc_encode_sdata(offsets, lengths, values)` | `SDATA` from raw slices |
-
 [Guide 3](docs/guides/03-building-idocs.md) goes from business rows to a validated file, step by
 step.
 
 ### Validating
 
+| Function | What you get |
+|---|---|
+| [`sap_idoc_validate`](docs/reference/functions.md#sap_idoc_validate) | one row per problem (structure, envelope, field values) of a file, glob, list or records table; no rows means sound |
+
 ```sql
 SELECT segnam, rule, message FROM sap_idoc_validate('flight.idoc', 'flight.structure.csv', 'flight.dict.csv');
 ```
-
-`sap_idoc_validate(rel, structure, dict)` takes an IDoc file, a glob, a LIST of paths, or a table of
-records. It returns one row per problem (`filename, document_key, segnum, segnam, field_name, rule,
-severity, message`); no rows means sound. `document_key` restarts in every file, so an IDoc is
-`(filename, document_key)`; `filename` is NULL for a table without a `filename` column.
-Files are validated one IDoc at a time, so memory stays flat at any volume: a million IDocs in
-500,000 files take ~0.3 GB ([bench](bench/README.md)). A table of records is grouped per IDoc
-first, which holds the table's records once more. A file that cannot be read as records at all
-(it ends inside a record, or a record is misaligned) is not a finding: it stops the query with an
-error naming the file and the byte, like every reader. Sort such files out first
-([guide 5](docs/guides/05-files-and-formats.md#damaged-files)), or validate file by file.
-- Structure rules: `unknown_segment`, `wrong_parent`, `wrong_hlevel`, `too_many`,
-  `mandatory_missing` (per parent instance), `segnum_not_canonical`.
-- Envelope rules: `docnum_mismatch`, `mandt_mismatch`, `idoctyp_mismatch`, `cimtyp_mismatch`,
-  `no_control_record`, `duplicate_control_record`, and `no_data_records` (severity `warning`).
-- Value rules, from the dictionary: `numc_invalid`, `dats_invalid`, `tims_invalid`, `dec_invalid`,
-  `data_outside_fields`.
-
-IDoc-XML is validated through its records: `CREATE TABLE recs AS SELECT * FROM
-sap_idoc_xml_to_records('in.xml', dict)`, then `sap_idoc_validate('recs', …)`.
-
-Occurrences and mandatory segments are SAP's own: a group of segments repeats as often as SAP's
-definition of the group allows (`GRP_OCCMAX` in `IDOCTYPE_READ_COMPLETE`). Business rules ("does the
-flight exist?") are SQL joins of your own.
 
 ### Converting (flat ⇄ XML)
 
 | Function | Direction |
 |---|---|
-| `sap_idoc_to_xml(flat_path, dict [, encoding])` | flat → IDoc-XML text (always UTF-8) |
-| `sap_idoc_xml_to_records(xml_path, dict)` | IDoc-XML → flat records, for `COPY … (FORMAT sap_idoc)` |
-
-```sql
-SELECT left(xml, 80) FROM sap_idoc_to_xml('flight.idoc', 'flight.dict.csv');
-
-SELECT record_type, octet_length(raw_record) AS bytes FROM sap_idoc_xml_to_records('flight.xml', 'flight.dict.csv');
-```
-
-Both directions work on **one basic type per XML document**:
-- Several IDocs of one type become one root element holding an `<IDOC>` each, as SAP renders
-  them.
-- Namespaced names are written as ABAP's XML serialization writes them, `/` becoming `_-`
-  (`/BA1/F4_FX_CREATE01` → `<_-BA1_-F4_FX_CREATE01>`).
-- A segment with data the dictionary doesn't describe is an error naming the segment.
+| [`sap_idoc_to_xml`](docs/reference/functions.md#sap_idoc_to_xml) | flat → IDoc-XML text (always UTF-8) |
+| [`sap_idoc_xml_to_records`](docs/reference/functions.md#sap_idoc_xml_to_records) | IDoc-XML → flat records, for `COPY … (FORMAT sap_idoc)` |
 
 ### Dictionary tooling
 
 | Function | Purpose |
 |---|---|
-| `sap_idoc_dict_offsets(src)` | compute field offsets from lengths (author a dictionary from field order and width) |
-| `sap_idoc_dict_validate(src)` | structural problems of a dictionary; empty = sound |
-| `sap_idoc_structure_validate(src)` | unknown parent, cycle, `occmin > occmax`, level not parent + 1, duplicates; empty = sound |
-| `sap_idoc_dict_from_fields(fields, idoctyp, cimtyp, release)` | normalize a raw `IDOCTYPE_READ_COMPLETE` field list to the dictionary schema |
-| `sap_idoc_version(name)` | smoke function: returns `erpl_idoc <name>` |
+| [`sap_idoc_dict_offsets`](docs/reference/functions.md#sap_idoc_dict_offsets) | field offsets from widths (author a dictionary from field order and width) |
+| [`sap_idoc_dict_validate`](docs/reference/functions.md#sap_idoc_dict_validate) | structural problems of a dictionary; empty = sound |
+| [`sap_idoc_structure_validate`](docs/reference/functions.md#sap_idoc_structure_validate) | problems of a segment tree; empty = sound |
+| [`sap_idoc_dict_from_fields`](docs/reference/functions.md#sap_idoc_dict_from_fields) | a raw `IDOCTYPE_READ_COMPLETE` field list as dictionary rows |
+| [`sap_idoc_version`](docs/reference/functions.md#sap_idoc_version) | smoke function: returns `erpl_idoc <name>` |
 
 ### With SAP, through `erpl_rfc`
 
 | Function | What it does |
 |---|---|
-| `sap_idoc_dictionary(sap_idoc_params(idoctyp [, cimtyp, version]))` | the type's dictionary, with `decimals` and `mandatory` |
-| `sap_idoc_structure(sap_idoc_params(…))` | the segment tree: `segnam, segdef, nr, parseg, hlevel, mandatory, occmin, occmax` |
-| `sap_idoc_send_records(table [, unit, queue, confirm])` | each IDoc of a records table to `IDOC_INBOUND_ASYNCHRONOUS` as **one transactional unit** (`unit := 'trfc' \| 'qrfc' \| 'bgrfc'`); returns `document_key, tid, unit_type, queue, status`. A `tid` column resends; SAP doesn't process a unit twice until it is confirmed (`sap_rfc_unit_confirm`) |
-| `sap_idoc_send(path [, …])` | the same for an IDoc file |
-| `sap_idoc_sap_filter(mestyp, since, exclusive, docnum_from, docnum_to)` | the one constant filter the readers below take |
-| `sap_idoc_sap_control(filter)` | EDIDC: one row per IDoc, `upddat`/`updtim` typed |
-| `sap_idoc_sap_status(filter)` | EDIDS: the status history, `message` with SAP's variables filled in |
-| `sap_idoc_sap_records(filter [, batch_size])` | EDID4 in the shape of `sap_idoc_read_raw`, for the IDocs the filter selects, read `batch_size` IDocs per call (default 100; needs `/SAPDS/RFC_READ_TABLE2`) |
-| `sap_idoc_sap_queues(queue)` | qRFC inbound queues (SMQ2) for a name or a `*` pattern: `registered` (SMQR), `units` waiting, `state`, `error`, and a `hint`, e.g. that SAP keeps the units of an unregistered queue `READY` and creates no IDoc |
+| [`sap_idoc_params`](docs/reference/functions.md#sap_idoc_params) | the IDoc type parameters `sap_idoc_dictionary` and `sap_idoc_structure` take |
+| [`sap_idoc_dictionary`](docs/reference/functions.md#sap_idoc_dictionary) | the type's dictionary, with `decimals` and `mandatory` |
+| [`sap_idoc_structure`](docs/reference/functions.md#sap_idoc_structure) | the segment tree |
+| [`sap_idoc_send_records`](docs/reference/functions.md#sap_idoc_send_records) | each IDoc of a records table into SAP as **one transactional unit**, exactly once (tRFC, qRFC, bgRFC) |
+| [`sap_idoc_send`](docs/reference/functions.md#sap_idoc_send) | the same for an IDoc file |
+| [`sap_idoc_sap_filter`](docs/reference/functions.md#sap_idoc_sap_filter) | the one constant filter the readers below take |
+| [`sap_idoc_sap_control`](docs/reference/functions.md#sap_idoc_sap_control) | EDIDC: one row per IDoc |
+| [`sap_idoc_sap_status`](docs/reference/functions.md#sap_idoc_sap_status) | EDIDS: the status history, messages filled in |
+| [`sap_idoc_sap_records`](docs/reference/functions.md#sap_idoc_sap_records) | EDID4 and EDIDC as whole IDocs, in the shape of `sap_idoc_read_raw` |
+| [`sap_idoc_sap_queues`](docs/reference/functions.md#sap_idoc_sap_queues) | qRFC inbound queues: registered or not, units waiting, and a hint |
 
 ```sql
 COPY (SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'))) TO 'flight.dict.parquet';
@@ -412,11 +297,8 @@ FROM sap_idoc_sap_control(sap_idoc_sap_filter(mestyp := 'FLIGHTBOOKING_CREATEFRO
                                               since := TIMESTAMP '2026-12-01 00:00:00'));
 ```
 
-The filter must be a constant when the query is bound. A watermark kept in a table reaches it
-through a variable: `SET VARIABLE since = (SELECT …)`, then `since := getvariable('since')`. SAP
-accepts an inbound IDoc only from a sender it knows, through a partner profile (WE20) with an
-inbound process code. [Guide 4](docs/guides/04-sending-and-monitoring.md) covers the SAP side,
-exactly-once delivery, and monitoring.
+[Guide 4](docs/guides/04-sending-and-monitoring.md) covers the SAP side, exactly-once delivery, and
+monitoring.
 
 ---
 
@@ -571,7 +453,8 @@ Issues and PRs are welcome. The engineering norm here is **TDD with no mocks**: 
 works end to end against a real SAP system. Documentation is held to the same standard:
 - every SQL block in the README and `docs/` runs under `make check_docs`;
 - every example checks itself under `make examples`;
-- every `sap_idoc_*` name and setting the docs mention exists;
+- every `sap_idoc_*` name and setting the docs mention exists, and every registered function and
+  setting has a section in the [reference](docs/reference/functions.md);
 - every relative link and anchor in the markdown resolves (`make check_links`);
 - the plugin's version is the newest release in the [CHANGELOG](CHANGELOG.md).
 
