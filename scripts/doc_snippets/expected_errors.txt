@@ -1,0 +1,1 @@
+docs/guides/05-files-and-formats.md	SELECT count(*) FROM sap_idoc_read_fields('flight.idoc', '(SELECT * FROM my_dict)');

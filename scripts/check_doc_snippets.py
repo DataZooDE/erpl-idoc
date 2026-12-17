@@ -22,11 +22,13 @@ and runs every ```sql fence against the built shell with erpl_idoc loaded:
 - EXPECTED-ERROR (keyed the same way in expected_errors.txt): must fail; passing is a FAIL.
 
 It also resolves every sap_idoc_* name written in a code span, a fence, or before "(" in
-the scanned markdown against duckdb_functions(), every erpl_idoc_* name against
-duckdb_settings(), every erpl-idoc-<skill> and /erpl-idoc:<command> against the plugin's
+the scanned markdown against duckdb_functions(), every erpl_idoc_*, erpl_telemetry_* and
+datazoo_* name against duckdb_settings(), every erpl-idoc-<skill> and /erpl-idoc:<command> against the plugin's
 directories; an unknown name is a FAIL. Names that are fine without being registered go in
 scripts/doc_snippets/allowed_names.txt ("name<TAB>reason"). Finally it checks the plugin's
-manifests and every skill's frontmatter (name = directory, a description).
+manifests and every skill's frontmatter (name = directory, a description), and that the plugin's
+version is the newest released `## [YYYY.MM.DD]` heading of CHANGELOG.md (`[Unreleased]` does not
+count): bump plugin.json in the release commit that adds the heading.
 
 Writes a TSV (status, file, line, first SQL line, detail) to --out (default
 build/doc-snippets.tsv) and prints
@@ -54,7 +56,11 @@ LIVE_RE = re.compile(
     re.IGNORECASE,
 )
 NAME_RE = re.compile(r"\b(sap_idoc_[a-z0-9_]+)\b")
-SETTING_RE = re.compile(r"\b(erpl_idoc_[a-z0-9_]+)\b")
+# The extension's own settings, and the telemetry and banner settings it registers too.
+SETTING_PREFIXES = ("erpl_idoc_", "erpl_telemetry_", "datazoo_")
+SETTING_RE = re.compile(r"\b((?:" + "|".join(SETTING_PREFIXES) + r")[a-z0-9_]+)\b")
+RELEASE_RE = re.compile(r"^## \[(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)\]", re.M)
+TAG_DATE_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}(?:\.\d+)?")
 SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-idoc-[a-z0-9-]*[a-z0-9])\b")
 COMMAND_RE = re.compile(r"/erpl-idoc:([a-z0-9-]+)")
 PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "erpl-idoc")
@@ -149,8 +155,18 @@ def check_plugin(add):
     if not entries or entries[0].get("name") != plugin.get("name"):
         add("FAIL", ".claude-plugin/marketplace.json", 0, "manifest",
             "no entry with source ./plugins/erpl-idoc and the name of plugin.json")
-    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}", str(plugin.get("version", ""))):
+    version = str(plugin.get("version", ""))
+    if not TAG_DATE_RE.fullmatch(version):
         add("FAIL", "plugins/erpl-idoc/.claude-plugin/plugin.json", 0, "manifest", "version is not a tag date")
+    try:
+        releases = RELEASE_RE.findall(open(os.path.join(REPO_ROOT, "CHANGELOG.md"), encoding="utf-8").read())
+    except OSError:
+        releases = []
+    if not releases:
+        add("FAIL", "CHANGELOG.md", 0, "manifest", "no released '## [YYYY.MM.DD]' heading")
+    elif version != releases[0]:
+        add("FAIL", "plugins/erpl-idoc/.claude-plugin/plugin.json", 0, "manifest",
+            f"version {version} != newest CHANGELOG release {releases[0]}")
     for kind, sub, fname in (("skill", "skills", "SKILL.md"), ("command", "commands", None)):
         base = os.path.join(PLUGIN_DIR, sub)
         for n in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -220,7 +236,8 @@ def main():
                                             "WHERE function_name LIKE 'sap_idoc_%';\n",
                            capture_output=True, text=True).stdout.split()
     settings = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],
-                              input=preamble + "\nSELECT name FROM duckdb_settings() WHERE name LIKE 'erpl_idoc_%';\n",
+                              input=preamble + "\nSELECT name FROM duckdb_settings() WHERE "
+                                            + " OR ".join(f"name LIKE '{p}%'" for p in SETTING_PREFIXES) + ";\n",
                               capture_output=True, text=True).stdout.split()
     allowed = {l.split("\t")[0] for l in keyed("allowed_names.txt")}
     known = set(names) | set(settings) | allowed

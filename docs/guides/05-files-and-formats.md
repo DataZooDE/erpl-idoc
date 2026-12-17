@@ -142,3 +142,50 @@ when reading: `sap_idoc_validate` reports them (`numc_invalid`).
 (FORMAT sap_idoc)` writes them back. A fixed-width file read and written again is identical, byte
 for byte. A line-framed file needs the same `framing` on the way out, and a file port's
 segment-length lines also the `dict`, to come back identical.
+
+## Embedding erpl_idoc in a service
+
+A service that runs erpl_idoc for its users (an API, a gateway, a multi-tenant notebook host)
+sets two settings once, before it hands out connections, and then locks the configuration:
+
+```sql
+CREATE TABLE my_dict AS SELECT * FROM read_csv('flight.dict.csv');
+SET erpl_idoc_query_arguments = false;               -- refuse '(SELECT …)' dictionary and structure arguments
+SET erpl_idoc_inherit_states = 'my_guard, my_audit'; -- the ClientContextState keys your host registers
+SET lock_configuration = true;                       -- from here on, no SET or RESET changes them
+
+SELECT count(*) FROM sap_idoc_read_fields('flight.idoc', 'flight.dict.csv'); -- a file still works
+SELECT count(*) FROM sap_idoc_read_fields('flight.idoc', 'my_dict');         -- a table or view too
+```
+
+**`erpl_idoc_query_arguments`** (BOOLEAN, default `true`). A dictionary or structure argument may
+be a query in parentheses, `'(SELECT * FROM my_dict WHERE …)'`. Even when it is allowed, it must
+parse as exactly one `SELECT`: a `;`, an unbalanced `)` or another statement is refused before
+anything runs ("is not one query"). A host that passes arguments its users typed sets it to
+`false`; a query argument is then refused at bind, and files, tables and views work as before:
+
+```sql
+SELECT count(*) FROM sap_idoc_read_fields('flight.idoc', '(SELECT * FROM my_dict)');
+```
+
+**`erpl_idoc_inherit_states`** (VARCHAR, comma-separated, default empty). erpl_idoc reads
+dictionaries, segment trees and the EDID4 batches of `sap_idoc_sap_records` on a connection it opens
+for itself, because DuckDB cannot run a second query on the caller's connection while the caller's
+query runs. That connection carries the caller's session settings. A host that tells callers apart
+by `ClientContextState` entries on their connection (a guard that checks what a caller may read,
+an audit log) lists the entries' keys here; the caller's entries under those keys are then shared
+with that connection, so the host sees these reads as the caller's.
+- Only entries the caller has are carried over. A key the caller has no entry under (a typo too)
+  is skipped without an error, and that connection has no entry under it.
+- The entries are shared, not copied, so their callbacks run for that connection's queries too,
+  all inside the caller's statement: after the caller's `QueryBegin`, per query of that connection
+  `TransactionBegin`, `QueryBegin`, `TransactionCommit` (or `TransactionRollback`), `QueryEnd` (in
+  this order on DuckDB 1.x; 2.0 arranges them differently), and on every DuckDB line all of them
+  before the caller's `QueryEnd`.
+- A dictionary read makes one to three such queries; `sap_idoc_sap_records` one per batch of IDocs.
+  They come from worker threads, possibly at the same time, so the callbacks must be thread-safe.
+
+**Both settings hold for the whole database.** `SET` and `SET GLOBAL` work; `SET SESSION` is
+refused, so one caller cannot loosen them for its own connection. DuckDB checks `lock_configuration`
+before any `SET` or `RESET`, so after `SET lock_configuration = true` neither setting changes any
+more.

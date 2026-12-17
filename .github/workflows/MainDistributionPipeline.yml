@@ -146,6 +146,9 @@ jobs:
 
       # The scripts directly, not make: the Makefile includes the extension-ci-tools
       # submodule, which this job does not check out.
+      - name: Check relative links and anchors
+        run: python3 scripts/check_md_links.py
+
       - name: Check docs, skills and commands
         env:
           DUCKDB: ${{ github.workspace }}/duckdb_cli/duckdb

@@ -6,10 +6,11 @@ description: >
   sap_idoc_read / sap_idoc_read_segment to land clean files, findings kept, everything committed in one
   transaction so a re-run is idempotent), the outbound send job with its state in a database file
   (duckdb -bail job.duckdb < job.sql, sap_idoc_send_records, sap_idoc_sap_control watermark), scheduling, and
-  volume and memory (erpl_idoc_split_size, erpl_idoc_split_threads, erpl_idoc_copy_sort_memory, bench numbers).
+  volume and memory (erpl_idoc_split_size, erpl_idoc_split_threads, erpl_idoc_copy_sort_memory, bench numbers),
+  and embedding erpl_idoc in a service (erpl_idoc_query_arguments, erpl_idoc_inherit_states, lock_configuration).
   Use when someone wants to "process the inbox folder every night", "load partner IDocs into tables",
-  "not load the same file twice", "quarantine bad IDocs", asks how many IDocs DuckDB can handle, or how to
-  operationalise an erpl_idoc query. For one-off reading use erpl-idoc-read-files, for the send and monitor
+  "not load the same file twice", "quarantine bad IDocs", asks how many IDocs DuckDB can handle, how to
+  operationalise an erpl_idoc query, or how to run erpl_idoc behind an API or gateway for other users. For one-off reading use erpl-idoc-read-files, for the send and monitor
   details erpl-idoc-send-and-monitor.
 user-invocable: false
 ---
@@ -173,6 +174,32 @@ Measured on a release build, 32 cores, `threads=16` (bench/README.md, 2026-12-09
   time and spills larger groups to disk. Add `WRITE_EMPTY_FILE false` so a run with nothing to send writes
   nothing.
 - Debug builds are 50-100x slower; measure on a release build.
+
+## Embedding erpl_idoc in a service
+
+A host that runs erpl_idoc for its users (an API, a gateway) sets two global settings before it hands out
+connections, then locks the configuration:
+
+```sql
+SET erpl_idoc_query_arguments = false;               -- refuse '(SELECT …)' dictionary/structure arguments
+SET erpl_idoc_inherit_states = 'my_guard, my_audit'; -- ClientContextState keys the host registers
+SET lock_configuration = true;                       -- no SET or RESET changes them after this
+```
+
+- **`erpl_idoc_query_arguments`** (BOOLEAN, default `true`): a query argument must always be exactly one
+  `SELECT` (a `;` or a second statement is refused before anything runs); `false` refuses query arguments
+  altogether. Files, tables and views still work. Set it when users type the arguments.
+- **`erpl_idoc_inherit_states`** (comma list, default empty): dictionary and structure reads and the EDID4
+  batches of `sap_idoc_sap_records` run on a connection erpl_idoc opens for itself, with the caller's session
+  settings. The caller's `ClientContextState` entries under these keys are shared with it, so a guard or an
+  audit sees those reads as the caller's. A key the caller has no entry under is skipped, without an error.
+- The shared entries' callbacks run for that connection's queries too, inside the caller's statement: after the
+  caller's `QueryBegin`, per child query `TransactionBegin`, `QueryBegin`, `TransactionCommit` (or
+  `TransactionRollback`), `QueryEnd` (this order on DuckDB 1.x), all before the caller's `QueryEnd`; one to
+  three queries per dictionary read, one per EDID4 batch, from worker threads, possibly at the same time.
+- Both hold for the whole database: `SET SESSION` is refused, and `lock_configuration` freezes them.
+
+Guide 5 of the repository (`docs/guides/05-files-and-formats.md`) has the details.
 
 ## The send job (live)
 

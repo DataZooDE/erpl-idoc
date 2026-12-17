@@ -63,7 +63,7 @@ e2e: debug
 # every ```sql block in README.md, docs/ and the example READMEs runs against the build, and
 # every sap_idoc_* name they mention must exist. Offline by default; the _live variants also
 # need erpl_rfc and the a4h trial (they set up and remove the flight they book on).
-.PHONY: examples examples_live check_docs check_docs_live
+.PHONY: examples examples_live check_docs check_docs_live check_links
 examples: debug
 	scripts/run_examples.sh
 
@@ -72,8 +72,12 @@ examples_live: debug
 	bash test/e2e/setup_a4h_idoc.sh >/dev/null
 	scripts/run_examples.sh --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
 
-check_docs: debug
+check_docs: debug check_links
 	python3 scripts/check_doc_snippets.py
+
+# Every relative link and #anchor in the tracked markdown resolves (offline, no build needed).
+check_links:
+	python3 scripts/check_md_links.py
 
 # The Claude Code plugin's manifests, as Claude Code itself reads them (needs the claude CLI);
 # check_docs covers the names, the SQL and the frontmatter of the skills and commands.
