@@ -7,6 +7,8 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 
 ## [Unreleased]
 
+## [2026.12.17] - 2026-12-17
+
 ### Fixed
 - **Telemetry reports the real version, and `DO_NOT_TRACK` is honoured.** The load event and every
   other event carried a hard-coded `2026.07.02` (and `0.1.0`); they now carry the release as
@@ -49,6 +51,11 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 - A function reference (`docs/reference/functions.md`) and a settings reference
   (`docs/reference/settings.md`); `make check_docs` fails when either misses a registered function or
   setting, or names one that does not exist. The README's function tables link into it.
+- The README is task by task, each with SQL and the result it gives, under an erpl-style header; the
+  function tables moved to the reference, the round-trip guarantees to guide 5, the upgrade notes
+  here.
+- `make test_telemetry` (and CI) records what telemetry sends on a loopback host: the real version,
+  no SQL, paths or IDoc content, nothing at all under either opt-out.
 
 ## [2026.12.15] - 2026-12-15
 

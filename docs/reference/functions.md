@@ -910,6 +910,7 @@ only from a sender with a partner profile (WE20).
 Errors: an IDoc without exactly one control record.
 
 ```sql
+CREATE TABLE outbound AS SELECT * FROM sap_idoc_read_raw('bookings.idoc');  -- or the table you built
 SELECT * FROM sap_idoc_send_records('outbound', unit := 'bgrfc');
 ```
 

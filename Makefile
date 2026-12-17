@@ -93,7 +93,8 @@ validate_plugin:
 
 check_docs_live: debug
 	bash test/e2e/setup_a4h_idoc.sh >/dev/null
-	python3 scripts/check_doc_snippets.py --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
+	# SAP's NW RFC library never frees its metadata cache; LeakSanitizer would fail every page that calls SAP.
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-}:detect_leaks=0" python3 scripts/check_doc_snippets.py --live; rc=$$?; bash test/e2e/setup_a4h_idoc.sh --teardown >/dev/null; exit $$rc
 
 # The Definition of Done for the IDoc send/receive issues: one realistic integration
 # run per backend x unit type. Needs test/e2e/setup_a4h_idoc.sh run once on a4h.
