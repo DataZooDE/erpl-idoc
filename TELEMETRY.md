@@ -11,23 +11,33 @@ Ingestion is the EU PostHog cloud.
 
 ## How to turn it off
 
-Any one of these fully short-circuits telemetry — when disabled, **nothing
-leaves the machine** (the opt-out is enforced at the transport, not just at the
-call sites):
-
-```sql
-SET erpl_telemetry_enabled = false;   -- DuckDB setting, acts on the whole process
-```
+Set one of these environment variables before DuckDB starts; then **nothing leaves the
+machine**, not even the load event:
 
 ```bash
-export DATAZOO_DISABLE_TELEMETRY=1     # environment (1|true|yes)
+export DO_NOT_TRACK=1                  # the cross-tool convention
+export DATAZOO_DISABLE_TELEMETRY=1     # the DataZoo one; both take 1|true|yes
 ```
 
-The telemetry client is one per process and shared by every DuckDB connection and database in
-it. `SET erpl_telemetry_enabled = false` therefore switches it off for all of them, whether it is
-set with `SET`, `SET GLOBAL` or `SET SESSION`, and `SET erpl_telemetry_key` likewise changes the
-key for the whole process. To keep it off from the first event on (`extension_loaded` is sent
-when the extension loads, before any `SET` can run), use the environment variable.
+Or switch it off from SQL:
+
+```sql
+SET erpl_telemetry_enabled = false;
+```
+
+The `SET` stops everything after it. The `extension_loaded` event is queued when the extension
+loads, before any `SET` can run, so only the environment variables prevent that one. The telemetry
+client is one per process and shared by every DuckDB connection and database in it:
+`SET erpl_telemetry_enabled = false` switches it off for all of them, whether it is set with `SET`,
+`SET GLOBAL` or `SET SESSION`, and `SET erpl_telemetry_key` likewise changes the key for the whole
+process.
+
+To receive the events yourself, set `erpl_telemetry_key` to your own PostHog project key, and
+`ERPL_IDOC_TELEMETRY_HOST` (environment) to your PostHog host.
+
+`scripts/test_telemetry.sh` (`make test_telemetry`, and in CI) points the extension at a loopback
+recorder and checks what is sent: the real version and no content without an opt-out, nothing at
+all with either environment variable.
 
 ## The guarantee: bounded, enumerated, non-PII
 
@@ -50,7 +60,8 @@ a firehose.
 
 ### Envelope (attached to every event)
 
-`product` (`erpl_idoc`), `product_version`, `product_edition` (`oss`),
+`product` (`erpl_idoc`), `product_version` (the release, as `duckdb_extensions()` shows it),
+`product_edition` (`oss`),
 `telemetry_schema` (`2`), `duckdb_version`, `os`, `arch`, `platform`, `is_ci`,
 `is_container`, a per-process `$session_id`, and — once associated — the
 `deployment` group. `distinct_id` is the SHA-256 of a machine id: a **stable,

@@ -161,6 +161,13 @@ jobs:
           ERPL_IDOC_EXTENSION: ${{ github.workspace }}/extension_artifact/erpl_idoc.duckdb_extension
         run: scripts/run_examples.sh
 
+      # What leaves the process: the real version, no content, nothing after an opt-out.
+      - name: Telemetry sentinel
+        env:
+          DUCKDB: ${{ github.workspace }}/duckdb_cli/duckdb
+          EXT: ${{ github.workspace }}/extension_artifact/erpl_idoc.duckdb_extension
+        run: scripts/test_telemetry.sh
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4

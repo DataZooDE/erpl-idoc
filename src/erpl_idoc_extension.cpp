@@ -6,12 +6,22 @@
 #include "idoc_multifile.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/database.hpp"
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 
 #include "telemetry.hpp"
 #include "erpl_idoc_banner.hpp"
+
+#include <cstdlib>
+
+// The release version, as `git describe` gives it at build time (duckdb_extensions() shows the same).
+#ifdef EXT_VERSION_ERPL_IDOC
+#define ERPL_IDOC_VERSION_STRING EXT_VERSION_ERPL_IDOC
+#else
+#define ERPL_IDOC_VERSION_STRING "dev"
+#endif
 
 namespace duckdb {
 
@@ -96,20 +106,40 @@ inline void IdocVersionScalarFun(DataChunk &args, ExpressionState &state, Vector
 // (the same header serves erpl-adt and flapi), and the guard macro refers to
 // this object from every guarded source file, all of which declare it at global
 // scope via erpl_idoc_banner.hpp.
-const datazoo::BannerInfo ERPL_IDOC_BANNER {"erpl_idoc", "2026.07.02",
+const datazoo::BannerInfo ERPL_IDOC_BANNER {"erpl_idoc", ERPL_IDOC_VERSION_STRING,
                                             "https://github.com/DataZooDE/erpl-idoc"};
 
 namespace duckdb {
+
+static bool EnvTruthy(const char *name) {
+	auto v = std::getenv(name);
+	if (!v || !*v) {
+		return false;
+	}
+	string s = StringUtil::Lower(v);
+	return s != "0" && s != "false" && s != "no";
+}
 
 static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("SAP IDoc flat-file reader and writer for DuckDB — read IDoc files as tables and "
 	                      "emit byte-valid IDoc files from SQL. Offline core; live-SAP access via erpl_rfc.");
 
-	// Anonymous, opt-out telemetry (SET erpl_telemetry_enabled=false to disable).
-	PostHogTelemetry::Instance().SetAPIKey(ERPL_TELEMETRY_KEY);
-	PostHogTelemetry::Instance().SetProduct("erpl_idoc", "2026.07.02", "oss");
-	PostHogTelemetry::Instance().AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
-	PostHogTelemetry::Instance().CaptureExtensionLoad("erpl_idoc", "0.1.0");
+	// Anonymous, opt-out telemetry; see TELEMETRY.md.
+	auto &telemetry = PostHogTelemetry::Instance();
+	telemetry.SetAPIKey(ERPL_TELEMETRY_KEY);
+	telemetry.SetProduct("erpl_idoc", ERPL_IDOC_VERSION_STRING, "oss");
+	// A self-hosted collector, and the loopback recorder of scripts/test_telemetry.sh.
+	if (auto host = std::getenv("ERPL_IDOC_TELEMETRY_HOST")) {
+		telemetry.SetHost(host);
+	}
+	// The load event is queued here, before any SET can run, so the opt-outs that reach it are
+	// environment variables: DO_NOT_TRACK (the cross-tool convention) and DATAZOO_DISABLE_TELEMETRY.
+	if (EnvTruthy("DO_NOT_TRACK") || EnvTruthy("DATAZOO_DISABLE_TELEMETRY")) {
+		telemetry.SetEnabled(false);
+	} else {
+		telemetry.AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
+		telemetry.CaptureExtensionLoad("erpl_idoc", ERPL_IDOC_VERSION_STRING);
+	}
 	RegisterConfiguration(loader.GetDatabaseInstance());
 
 	RegisterDocScalarFunction(

@@ -470,19 +470,12 @@ CI. Silence it with `SET datazoo_banner = false;` or `DATAZOO_NO_BANNER=1`.
 
 ## 🔐 Telemetry
 
-`erpl_idoc` collects **anonymous, opt-out** usage telemetry (extension/DuckDB version,
-OS/arch, and which functions are invoked) so we know what to keep working. **No IDoc
-content, file paths, connection details, or personal data are ever collected.** Disable
-it at any time; the switch acts on the whole process, and `DATAZOO_DISABLE_TELEMETRY=1` keeps
-it off from the first event:
-
-```sql
-SET erpl_telemetry_enabled = FALSE;   -- turn telemetry off
-SET erpl_telemetry_key = 'your-key';  -- or point it at your own PostHog project
-```
-
-Same mechanism as the rest of the [erpl](https://github.com/DataZooDE/erpl) family —
-see [erpl.io/telemetry](https://erpl.io/telemetry) for details.
+`erpl_idoc` sends pseudonymous usage telemetry: the extension version, the DuckDB version, the
+platform, a hashed machine id, and which of its functions run, counted per process. It never sends
+SQL, paths, IDoc content, field values or error texts. Turn it off with `DO_NOT_TRACK=1` or
+`DATAZOO_DISABLE_TELEMETRY=1` in the environment before DuckDB starts, or with
+`SET erpl_telemetry_enabled = false` for everything after the load event. Details:
+[TELEMETRY.md](TELEMETRY.md).
 
 ## 📄 License
 

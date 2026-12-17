@@ -94,8 +94,9 @@ SET erpl_idoc_inherit_states = 'my_guard, my_audit';
 BOOLEAN, default `true`. Anonymous, opt-out usage telemetry: extension and DuckDB version, OS and
 architecture, which functions run; never IDoc content, paths, connection details or personal data.
 `false` turns it off; the telemetry client is shared by every connection of the process, so the
-switch acts on all of them. The environment variable `DATAZOO_DISABLE_TELEMETRY=1` turns it off as
-well. [TELEMETRY.md](../../TELEMETRY.md) has the details.
+switch acts on all of them. The load event is sent before any `SET` can run; the environment
+variables `DO_NOT_TRACK=1` or `DATAZOO_DISABLE_TELEMETRY=1`, set before DuckDB starts, stop that one
+too. [TELEMETRY.md](../../TELEMETRY.md) has the details.
 
 ```sql
 SET erpl_telemetry_enabled = false;
