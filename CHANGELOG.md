@@ -8,6 +8,11 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 ## [Unreleased]
 
 ### Fixed
+- **Telemetry reports the real version, and `DO_NOT_TRACK` is honoured.** The load event and every
+  other event carried a hard-coded `2026.07.02` (and `0.1.0`); they now carry the release as
+  `duckdb_extensions()` shows it, as does the feedback banner. `DO_NOT_TRACK=1` now turns telemetry
+  off like `DATAZOO_DISABLE_TELEMETRY=1`, and either one, set before DuckDB starts, also stops the
+  load event. `ERPL_IDOC_TELEMETRY_HOST` points telemetry at your own PostHog host.
 - **Segment definitions in `SEGNAM` read as their segment type (#95).** SAP's file port writes a
   segment's definition into a data record's `SEGNAM` (`Z2MARAM000`, `E2EDK01005`); EDID4 and
   IDoc-XML carry its type (`Z1MARAM`, `E1EDK01`). The dictionary-driven functions reported every

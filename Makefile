@@ -81,6 +81,11 @@ check_links:
 
 # The Claude Code plugin's manifests, as Claude Code itself reads them (needs the claude CLI);
 # check_docs covers the names, the SQL and the frontmatter of the skills and commands.
+# What telemetry sends, against a loopback recorder (release build, offline).
+.PHONY: test_telemetry
+test_telemetry:
+	scripts/test_telemetry.sh
+
 .PHONY: validate_plugin
 validate_plugin:
 	claude plugin validate .
