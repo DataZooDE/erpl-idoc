@@ -30,7 +30,7 @@ INSERT INTO sap_rows VALUES
   ('TRFCQIN', NULL, 'ORDERS_IN', '000000000000000000000002', 'READY', '', '20261215', '000001');
 
 statement ok
-CREATE MACRO sap_read_table(tab, "FILTER" := '', "COLUMNS" := []) AS TABLE
+CREATE MACRO sap_read_table(tab, "FILTER" := '', "COLUMNS" := [], "SECRET" := '') AS TABLE
 SELECT * EXCLUDE (tab) FROM sap_rows WHERE sap_rows.tab = upper(tab);
 
 # a queue nobody registered: its units wait, and the hint says why
