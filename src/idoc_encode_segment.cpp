@@ -587,6 +587,8 @@ void RegisterIdocEncodeSegmentFunction(ExtensionLoader &loader) {
 	ScalarFunction err("sap_idoc_encode_segment_error", {LogicalType::VARCHAR, LogicalType::ANY, LogicalType::VARCHAR},
 	                   LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_IDOC_BANNER, EncodeSegmentFun<true>),
 	                   idoc_compat::ScalarBind<EncodeSegmentBind<true>>());
+	// A NULL segnam has a reason (not NULL): DuckDB's default NULL handling promises NULL out for NULL in.
+	duckdb_compat::SetNullHandling(err, FunctionNullHandling::SPECIAL_HANDLING);
 	RegisterDocScalarFunction(
 	    loader, std::move(err),
 	    "Why sap_idoc_encode_segment would reject a row: NULL when the values encode, otherwise the error the "
