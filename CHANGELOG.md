@@ -7,6 +7,8 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 
 ## [Unreleased]
 
+## [2026.12.18] - 2026-12-18
+
 ### Added
 - **`sap_idoc_decode_fields` keeps every other column of its input.** After its nine columns,
   unchanged in name and order, come the input's other columns in the input's order (`record_index`,
