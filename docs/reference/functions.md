@@ -760,7 +760,18 @@ These macros need [`erpl_rfc`](https://github.com/DataZooDE/erpl) loaded and a `
 they read SAP tables and call function modules through it. Their arguments must be constants when
 the query is bound: a watermark kept in a table reaches the filter through a variable, `SET VARIABLE
 since = (SELECT …)`, then `since := getvariable('since')`. SAP accepts an inbound IDoc only from a
-sender it knows, through a partner profile (WE20) with an inbound process code. [Guide 4](../guides/04-sending-and-monitoring.md) covers sending and monitoring.
+sender it knows, through a partner profile (WE20) with an inbound process code.
+
+Every macro here except the two scalar ones takes `secret := 'name'`: the `sap_rfc` secret for each
+of its calls to SAP, the EDID4 batches of `sap_idoc_sap_records` included. Without it (or with
+`''` or NULL) erpl_rfc picks its default secret, as `sap_read_table` does. One account per IDoc type
+or partner is then one secret each:
+
+```text
+SELECT * FROM sap_idoc_sap_records(sap_idoc_sap_filter(mestyp := 'SHPCON'), secret := 'sap_wms');
+```
+
+[Guide 4](../guides/04-sending-and-monitoring.md) covers sending and monitoring.
 
 ### `sap_idoc_params`
 
@@ -779,7 +790,7 @@ SELECT sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01') AS params;
 ### `sap_idoc_dictionary`
 
 ```text
-sap_idoc_dictionary(params)
+sap_idoc_dictionary(params [, secret := ''])
 ```
 
 The type's segment dictionary, read from SAP (`IDOCTYPE_READ_COMPLETE`, plus the decimals of the
@@ -802,7 +813,7 @@ Guides: [2 · From SAP](../guides/02-dictionaries.md#from-sap).
 ### `sap_idoc_structure`
 
 ```text
-sap_idoc_structure(params)
+sap_idoc_structure(params [, secret := ''])
 ```
 
 The segment tree of a basic or extended type, one row per segment in SAP's order. A segment that
@@ -837,7 +848,7 @@ SELECT sap_idoc_sap_filter(mestyp := 'FLIGHTBOOKING_CREATEFROMDAT') AS f;
 ### `sap_idoc_sap_control`
 
 ```text
-sap_idoc_sap_control(idoc_filter)
+sap_idoc_sap_control(idoc_filter [, secret := ''])
 ```
 
 EDIDC: one row per IDoc the filter selects, ordered by `docnum`. `upddat`/`updtim` are what a
@@ -859,7 +870,7 @@ Guides: [4 · Monitoring](../guides/04-sending-and-monitoring.md#monitoring-what
 ### `sap_idoc_sap_status`
 
 ```text
-sap_idoc_sap_status(idoc_filter)
+sap_idoc_sap_status(idoc_filter [, secret := ''])
 ```
 
 EDIDS: the status history of the IDocs the filter selects, one row per status record, ordered by
@@ -880,7 +891,7 @@ FROM sap_idoc_sap_status(sap_idoc_sap_filter(mestyp := 'FLIGHTBOOKING_CREATEFROM
 ### `sap_idoc_sap_records`
 
 ```text
-sap_idoc_sap_records(idoc_filter [, batch_size := 100])
+sap_idoc_sap_records(idoc_filter [, batch_size := 100, secret := ''])
 ```
 
 The IDocs the filter selects, whole: per IDoc its control record (`record_index` 0, from EDIDC) and
@@ -907,7 +918,7 @@ Guides: [4 · What SAP stored](../guides/04-sending-and-monitoring.md#what-sap-s
 ### `sap_idoc_sap_queues`
 
 ```text
-sap_idoc_sap_queues(queue)
+sap_idoc_sap_queues(queue [, secret := ''])
 ```
 
 SAP's qRFC inbound queues (SMQ2) for a name or a pattern with `*`, one row per queue. SAP keeps the
@@ -935,7 +946,7 @@ Guides: [4 · qRFC](../guides/04-sending-and-monitoring.md#qrfc-the-queue-must-b
 ### `sap_idoc_send_records`
 
 ```text
-sap_idoc_send_records(rel [, unit := 'trfc', queue := NULL, confirm := true, encoding := 'utf-8'])
+sap_idoc_send_records(rel [, unit := 'trfc', queue := NULL, confirm := true, encoding := 'utf-8', secret := ''])
 ```
 
 Each IDoc of a records table or IDoc file to `IDOC_INBOUND_ASYNCHRONOUS` as one transactional unit
@@ -961,7 +972,7 @@ Guides: [4 · Exactly once](../guides/04-sending-and-monitoring.md#exactly-once-
 ### `sap_idoc_send`
 
 ```text
-sap_idoc_send(path [, unit := 'trfc', queue := NULL, confirm := true, encoding := 'utf-8'])
+sap_idoc_send(path [, unit := 'trfc', queue := NULL, confirm := true, encoding := 'utf-8', secret := ''])
 ```
 
 `sap_idoc_send_records` for an IDoc file.

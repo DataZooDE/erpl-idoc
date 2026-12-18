@@ -31,6 +31,7 @@ constexpr int64_t DEFAULT_BATCH = 100;
 
 struct Edid4Bind : public TableFunctionData {
 	idx_t batch_size = DEFAULT_BATCH;
+	std::string secret; // the sap_rfc secret for every batch's call; empty = erpl_rfc's default
 };
 
 struct Edid4Local : public LocalTableFunctionState {
@@ -55,6 +56,10 @@ unique_ptr<FunctionData> Edid4BindFun(ClientContext &context, TableFunctionBindI
 		}
 		bind->batch_size = static_cast<idx_t>(b);
 	}
+	auto secret = duckdb_compat::FindNamedParameter(input.named_parameters, "secret");
+	if (secret && !secret->IsNull()) {
+		bind->secret = secret->ToString();
+	}
 	return_types = {LogicalType::VARCHAR};
 	duckdb_compat::AssignBindNames(names, {"wa"});
 	return std::move(bind);
@@ -71,7 +76,7 @@ std::string Lit(const std::string &s) {
 }
 
 // One batch: its IDocs' EDID4 rows, appended to l.rows.
-void FetchBatch(ClientContext &context, Edid4Local &l, idx_t count) {
+void FetchBatch(ClientContext &context, const Edid4Bind &bind, Edid4Local &l, idx_t count) {
 	if (count == 0) {
 		return;
 	}
@@ -87,7 +92,8 @@ void FetchBatch(ClientContext &context, Edid4Local &l, idx_t count) {
 	           "'FIELDS': [{'FIELDNAME': 'DOCNUM'}, {'FIELDNAME': 'SEGNUM'}, {'FIELDNAME': 'SEGNAM'}, "
 	           "{'FIELDNAME': 'PSGNUM'}, {'FIELDNAME': 'HLEVEL'}, {'FIELDNAME': 'SDATA'}], "
 	           "'OPTIONS': [" +
-	           options + "]}) x, UNNEST(x.TBLOUT2048) AS t(u)";
+	           options + "]}" + (bind.secret.empty() ? std::string() : ", secret := " + Lit(bind.secret)) +
+	           ") x, UNNEST(x.TBLOUT2048) AS t(u)";
 	auto result = l.con->Query(sql);
 	if (result->HasError()) {
 		throw IOException("sap_idoc_sap_records: reading EDID4 failed: %s", result->GetError());
@@ -128,7 +134,7 @@ OperatorResultType Edid4InOut(ExecutionContext &context, TableFunctionInput &dat
 		l.input_taken = true;
 	}
 	while (l.rows.size() < STANDARD_VECTOR_SIZE && l.pending.size() >= bind.batch_size) {
-		FetchBatch(context.client, l, bind.batch_size);
+		FetchBatch(context.client, bind, l, bind.batch_size);
 	}
 	Emit(l, output);
 	if (!l.rows.empty() || l.pending.size() >= bind.batch_size) {
@@ -139,9 +145,10 @@ OperatorResultType Edid4InOut(ExecutionContext &context, TableFunctionInput &dat
 }
 
 OperatorFinalizeResultType Edid4Final(ExecutionContext &context, TableFunctionInput &data, DataChunk &output) {
+	auto &bind = data.bind_data->Cast<Edid4Bind>();
 	auto &l = data.local_state->Cast<Edid4Local>();
 	if (l.rows.empty() && !l.pending.empty()) {
-		FetchBatch(context.client, l, l.pending.size());
+		FetchBatch(context.client, bind, l, l.pending.size());
 	}
 	Emit(l, output);
 	return l.rows.empty() && l.pending.empty() ? OperatorFinalizeResultType::FINISHED
@@ -155,9 +162,10 @@ void RegisterIdocSapRecordsFunction(ExtensionLoader &loader) {
 	                    nullptr, Edid4InitLocal);
 	edid4.in_out_function = Edid4InOut;
 	edid4.in_out_function_final = Edid4Final;
+	duckdb_compat::AddNamedParameter(edid4, "secret", LogicalType::VARCHAR);
 	RegisterDocTableFunction(loader, std::move(edid4),
 	                         "Internal to sap_idoc_sap_records: EDID4 work areas of the given IDoc numbers, read in "
-	                         "batches of batch_size IDocs.",
+	                         "batches of batch_size IDocs, with the sap_rfc secret named by secret.",
 	                         {}, {"docnums", "batch_size"});
 }
 

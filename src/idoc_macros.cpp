@@ -79,9 +79,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_dictionary",
      {"params", nullptr},
-     {{nullptr, nullptr}},
+     {{"secret", "''"}, {nullptr, nullptr}},
      "WITH raw AS (SELECT PE_HEADER, PT_FIELDS, PT_SEGMENTS "
-     "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params)), "
+     "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params, secret := coalesce(secret, ''))), "
      "     segs AS (SELECT s.SEGMENTTYP AS seg, s.SEGMENTDEF AS segdef, "
      // the same rule as sap_idoc_structure: a group's head is mandatory when its group is
      "                     CASE WHEN s.PARFLG = 'X' THEN s.GRP_MUSTFL ELSE s.MUSTFL END = 'X' AS mustfl "
@@ -92,7 +92,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      // here, since sap_read_table's arguments must be constant at bind time.
      "     dom AS (SELECT DOMNAME AS domname, CAST(DECIMALS AS INTEGER) AS decimals "
      "             FROM sap_read_table('DD01L', FILTER='AS4LOCAL = ''A'' AND DATATYPE IN (''DEC'',''CURR'',''QUAN'')', "
-     "                                 COLUMNS=['DOMNAME', 'DECIMALS'])) "
+     "                                 COLUMNS=['DOMNAME', 'DECIMALS'], SECRET := coalesce(secret, ''))) "
      "SELECT params['PI_IDOCTYP'] AS idoctyp, params['PI_CIMTYP'] AS cimtyp, "
      "       (SELECT PE_HEADER.RELEASED FROM raw) AS release, "
      "       f.SEGMENTTYP AS segnam, "
@@ -109,9 +109,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_structure",
      {"params", nullptr},
-     {{nullptr, nullptr}},
+     {{"secret", "''"}, {nullptr, nullptr}},
      "WITH raw AS (SELECT PE_HEADER, PT_SEGMENTS "
-     "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params)) "
+     "             FROM sap_rfc_invoke('IDOCTYPE_READ_COMPLETE', params, secret := coalesce(secret, ''))) "
      "SELECT params['PI_IDOCTYP'] AS idoctyp, params['PI_CIMTYP'] AS cimtyp, "
      "       (SELECT PE_HEADER.RELEASED FROM raw) AS release, "
      "       s.SEGMENTTYP AS segnam, s.SEGMENTDEF AS segdef, CAST(s.NR AS INTEGER) AS nr, "
@@ -212,13 +212,13 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_control",
      {"idoc_filter", nullptr},
-     {{nullptr, nullptr}},
+     {{"secret", "''"}, {nullptr, nullptr}},
      "SELECT DOCNUM AS docnum, STATUS AS status, MESTYP AS mestyp, IDOCTP AS idoctyp, CIMTYP AS cimtyp, "
      "       DIRECT AS direct, MANDT AS mandt, SNDPOR AS sndpor, SNDPRT AS sndprt, SNDPRN AS sndprn, "
      "       RCVPOR AS rcvpor, RCVPRT AS rcvprt, RCVPRN AS rcvprn, "
      "       TRY_CAST(CREDAT AS DATE) AS credat, TRY_CAST(CRETIM AS TIME) AS cretim, "
      "       TRY_CAST(UPDDAT AS DATE) AS upddat, TRY_CAST(UPDTIM AS TIME) AS updtim, ARCKEY AS arckey "
-     "FROM sap_read_table('EDIDC', FILTER=idoc_filter['edidc_where']) "
+     "FROM sap_read_table('EDIDC', FILTER=idoc_filter['edidc_where'], SECRET := coalesce(secret, '')) "
      "WHERE idoc_filter['since'] IS NULL "
      "   OR CASE WHEN idoc_filter['exclusive'] THEN TRY_CAST(UPDDAT AS DATE) + TRY_CAST(UPDTIM AS TIME) > idoc_filter['since'] "
      "           ELSE TRY_CAST(UPDDAT AS DATE) + TRY_CAST(UPDTIM AS TIME) >= idoc_filter['since'] END "
@@ -227,9 +227,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_status",
      {"idoc_filter", nullptr},
-     {{nullptr, nullptr}},
-     "WITH s AS (SELECT * FROM sap_read_table('EDIDS', FILTER=idoc_filter['edids_where'])), "
-     "     c AS (SELECT docnum FROM sap_idoc_sap_control(idoc_filter)) "
+     {{"secret", "''"}, {nullptr, nullptr}},
+     "WITH s AS (SELECT * FROM sap_read_table('EDIDS', FILTER=idoc_filter['edids_where'], SECRET := coalesce(secret, ''))), "
+     "     c AS (SELECT docnum FROM sap_idoc_sap_control(idoc_filter, secret := secret)) "
      "SELECT s.DOCNUM AS docnum, s.COUNTR AS countr, s.STATUS AS status, "
      "       TRY_CAST(s.LOGDAT AS DATE) AS logdat, TRY_CAST(s.LOGTIM AS TIME) AS logtim, "
      "       TRY_CAST(s.CREDAT AS DATE) AS credat, TRY_CAST(s.CRETIM AS TIME) AS cretim, "
@@ -248,9 +248,9 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_records",
      {"idoc_filter", nullptr},
-     {{"batch_size", "100"}, {nullptr, nullptr}},
-     "WITH c AS (SELECT * FROM sap_idoc_sap_control(idoc_filter)), "
-     "     r AS (SELECT wa FROM __erpl_idoc_sap_edid4((SELECT docnum FROM c ORDER BY docnum), batch_size)), "
+     {{"batch_size", "100"}, {"secret", "''"}, {nullptr, nullptr}},
+     "WITH c AS (SELECT * FROM sap_idoc_sap_control(idoc_filter, secret := secret)), "
+     "     r AS (SELECT wa FROM __erpl_idoc_sap_edid4((SELECT docnum FROM c ORDER BY docnum), batch_size, secret := coalesce(secret, ''))), "
      "     seg AS ( "
      "  SELECT substr(wa, 1, 16) AS docnum, substr(wa, 17, 6) AS segnum, trim(substr(wa, 23, 30)) AS segnam, "
      "         substr(wa, 53, 6) AS psgnum, substr(wa, 59, 2) AS hlevel, substr(wa, 61) AS sdata "
@@ -280,7 +280,7 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_send_records",
      {"rel", nullptr},
-     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {nullptr, nullptr}},
+     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {"secret", "''"}, {nullptr, nullptr}},
      "WITH recs AS ( "
      "  SELECT *, "
      "         CASE WHEN record_type IN ('C', 'control') THEN sap_idoc_control_fields(raw_record, encoding) END AS __c, "
@@ -301,13 +301,13 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
      "                          || len(IDOC_CONTROL_REC_40) || ' control records, it needs exactly one') END AS document_key, "
      "          * EXCLUDE (document_key) FROM docs ORDER BY document_key), "
      "  'IDOC_INBOUND_ASYNCHRONOUS', unit := unit, queue := queue, confirm := confirm, "
-     "  no_commit_check := CASE WHEN lower(unit) = 'bgrfc' THEN true END) "},
+     "  no_commit_check := CASE WHEN lower(unit) = 'bgrfc' THEN true END, secret := coalesce(secret, '')) "},
     {DEFAULT_SCHEMA,
      "sap_idoc_send",
      {"path", nullptr},
-     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {nullptr, nullptr}},
+     {{"unit", "'trfc'"}, {"queue", "NULL"}, {"confirm", "true"}, {"encoding", "'utf-8'"}, {"secret", "''"}, {nullptr, nullptr}},
      "SELECT * FROM sap_idoc_send_records(path, unit := unit, queue := queue, confirm := confirm, "
-     "encoding := encoding)"},
+     "encoding := encoding, secret := secret)"},
     // qRFC units wait in SAP's inbound queue (SMQ2, TRFCQIN) until the queue scheduler runs them -- which
     // it does only for queues registered in SMQR (QIWKTAB). A unit sent to a queue nobody registered stays
     // READY for ever and no IDoc is created; this says so. `queue` is a name or a pattern with '*'.
@@ -315,15 +315,15 @@ static const DefaultTableMacro IDOC_TABLE_MACROS[] = {
     {DEFAULT_SCHEMA,
      "sap_idoc_sap_queues",
      {"queue", nullptr},
-     {{nullptr, nullptr}},
+     {{"secret", "''"}, {nullptr, nullptr}},
      "WITH reg AS (SELECT trim(QNAME) AS __pattern "
-     "             FROM sap_read_table('QIWKTAB', FILTER='TYPE EQ ''R''', COLUMNS=['TYPE', 'QNAME']) "
+     "             FROM sap_read_table('QIWKTAB', FILTER='TYPE EQ ''R''', COLUMNS=['TYPE', 'QNAME'], SECRET := coalesce(secret, '')) "
      "             WHERE NOT starts_with(trim(QNAME), '%')), "
      "     units AS (SELECT trim(QNAME) AS __q, QCOUNT AS __n, trim(QSTATE) AS __state, trim(ERRMESS) AS __err, "
      "                      TRY_CAST(TRY_STRPTIME(QRFCDATUM || QRFCUZEIT, '%Y%m%d%H%M%S') AS TIMESTAMP) AS __at "
      "               FROM sap_read_table('TRFCQIN', "
      "                      FILTER='QNAME LIKE ''' || replace(replace(queue, '''', ''), '*', '%') || '''', "
-     "                      COLUMNS=['QNAME', 'QCOUNT', 'QSTATE', 'ERRMESS', 'QRFCDATUM', 'QRFCUZEIT']) "
+     "                      COLUMNS=['QNAME', 'QCOUNT', 'QSTATE', 'ERRMESS', 'QRFCDATUM', 'QRFCUZEIT'], SECRET := coalesce(secret, '')) "
      "               WHERE trim(QNAME) GLOB queue), "
      "     queues AS (SELECT __q, count(*) AS __units, arg_min(__state, __n) AS __state, "
      "                       arg_min(__err, __n) AS __err, min(__at) AS __first FROM units GROUP BY __q "
@@ -436,13 +436,13 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	const char *table_docs[] = {
 	    "Fetch and normalise a segment dictionary (SPEC B4 schema: segnam, field_pos, field_name, offset, "
 	    "length, datatype) from a live SAP system over erpl_rfc. 'params' must be a struct carrying "
-	    "PI_IDOCTYP/PI_CIMTYP/PI_VERSION -- build it with sap_idoc_params. Requires erpl_rfc to be loaded; "
+	    "PI_IDOCTYP/PI_CIMTYP/PI_VERSION -- build it with sap_idoc_params. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc to be loaded; "
 	    "on a SAP-less host use a persisted dictionary file instead. 'mandatory' is the segment's flag; "
 	    "'decimals' (DEC/CURR/QUAN only) is the field's domain's, so typed := true returns DECIMAL.",
 	    "Fetch the segment structure of an IDoc type (basic, or extended with cimtyp) from a live SAP system "
 	    "over erpl_rfc: one row per segment -- idoctyp, cimtyp, release, segnam, segdef, nr, parseg, hlevel, "
 	    "mandatory, occmin, occmax. The tree sap_idoc_number and sap_idoc_validate work from; persist it to "
-	    "Parquet or CSV for offline use. Requires erpl_rfc.",
+	    "Parquet or CSV for offline use. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc.",
 	    "Validate a segment structure relation (a file or a table, e.g. one persisted from "
 	    "sap_idoc_structure): one row per problem -- duplicate segment, unknown parent, parent cycle, "
 	    "occmin > occmax, hlevel is not the parent's + 1. An empty result means the structure is sound. "
@@ -459,30 +459,30 @@ void RegisterIdocMacros(ExtensionLoader &loader) {
 	    "Read IDoc control records from SAP (EDIDC) over erpl_rfc: docnum, status, mestyp, idoctyp, cimtyp, "
 	    "direct, mandt, partners and ports, credat/cretim, upddat/updtim (DATE/TIME) and arckey, for one "
 	    "sap_idoc_sap_filter. Use since/exclusive with the high-water mark of upddat + updtim (SAP stamps it in "
-	    "the system's time zone, UTC on A4H) for incremental pulls. Requires erpl_rfc.",
+	    "the system's time zone, UTC on A4H) for incremental pulls. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc.",
 	    "Read the status history of IDocs from SAP (EDIDS) over erpl_rfc, for one sap_idoc_sap_filter: one row "
 	    "per status record with statxt and stapa1..4 as stored, and 'message' with the variables filled in "
-	    "(&1..&4 and positional &). Requires erpl_rfc.",
+	    "(&1..&4 and positional &). " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc.",
 	    "Read IDocs from SAP over erpl_rfc, for the IDocs a sap_idoc_sap_filter selects: per IDoc its control "
 	    "record (record_index 0, from EDIDC) and its data records (EDID4), read "
 	    "batch_size IDocs per call (default 100), in the shape of sap_idoc_read_raw (document_key, record_index, record_type, raw_record) plus docnum, "
 	    "segnam, segnum, psgnum, hlevel and sdata -- so sap_idoc_decode_fields and sap_idoc_validate read them "
 	    "like a file. EDID4-SDATA is an LCHR field RFC_READ_TABLE cannot return; this uses "
-	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. Requires erpl_rfc.",
+	    "/SAPDS/RFC_READ_TABLE2 (ST-PI), which must exist on the system. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc.",
 	    "Send IDocs into SAP exactly once: rel is a table of records (the shape of sap_idoc_read_raw) or an "
 	    "IDoc file; each document goes to IDOC_INBOUND_ASYNCHRONOUS as one transactional unit (unit := "
 	    "'trfc' | 'qrfc' | 'bgrfc', queue, confirm). Returns document_key, tid, unit_type, queue, status: keep "
 	    "the TIDs -- a 'tid' column in rel resends with them, and SAP does not process a unit twice until it "
 	    "is confirmed (sap_rfc_unit_confirm). Run sap_idoc_validate first to stop invalid IDocs. Needs a "
-	    "partner profile (WE20) for the sender and message type, and erpl_rfc.",
+	    "partner profile (WE20) for the sender and message type, and erpl_rfc. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default).",
 	    "Send an IDoc file into SAP exactly once, one transactional unit per IDoc -- sap_idoc_send_records "
-	    "for a path. Requires erpl_rfc.",
+	    "for a path. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc.",
 	    "Check SAP's qRFC inbound queues (SMQ2, table TRFCQIN) for a queue name or a pattern with '*': one row "
 	    "per queue -- queue, registered (for inbound processing in SMQR, table QIWKTAB), registration (the SMQR "
 	    "entry it matches), units waiting, state and error of the first unit, first_unit, and a hint when "
 	    "something keeps the units from being processed. SAP keeps the units of a queue that is not registered "
 	    "READY for ever and creates no IDoc: check the queue before sending with unit := 'qrfc', and after. A "
-	    "queue named exactly is reported also when it is empty. Requires erpl_rfc."};
+	    "queue named exactly is reported also when it is empty. " "secret := 'name' picks the sap_rfc secret for every call to SAP (default: erpl_rfc's default). Requires erpl_rfc."};
 	const char *table_examples[] = {
 	    "SELECT * FROM sap_idoc_dictionary(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01'));",
 	    "SELECT * FROM sap_idoc_structure(sap_idoc_params('FLIGHTBOOKING_CREATEFROMDAT01', cimtyp := 'ZFLBOOK01X'));",

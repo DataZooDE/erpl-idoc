@@ -7,6 +7,13 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
 
 ## [Unreleased]
 
+### Added
+- **`secret := 'name'` on every function that calls SAP.** `sap_idoc_dictionary`, `sap_idoc_structure`,
+  `sap_idoc_sap_control`, `_status`, `_records`, `sap_idoc_sap_queues`, `sap_idoc_send_records` and
+  `sap_idoc_send` pass it to each of their RFC calls, the EDID4 batches `sap_idoc_sap_records` runs on a
+  connection of its own included. Without it, or with `''` or NULL, erpl_rfc's default secret is used as
+  before. A dictionary and a send can now use the same SAP account when each IDoc type has its own.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added
