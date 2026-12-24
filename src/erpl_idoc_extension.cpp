@@ -11,7 +11,7 @@
 #include "duckdb/main/database.hpp"
 #include <duckdb/parser/parsed_data/create_scalar_function_info.hpp>
 
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #include "erpl_idoc_banner.hpp"
 
 #include <cstdlib>
@@ -125,6 +125,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                      "emit byte-valid IDoc files from SQL. Offline core; live-SAP access via erpl_rfc.");
 
 	// Anonymous, opt-out telemetry; see TELEMETRY.md.
+	// Before any event: none is sent while enable_external_access is false.
+	FollowExternalAccess(loader.GetDatabaseInstance());
 	auto &telemetry = PostHogTelemetry::Instance();
 	telemetry.SetAPIKey(ERPL_TELEMETRY_KEY);
 	telemetry.SetProduct("erpl_idoc", ERPL_IDOC_VERSION_STRING, "oss");
