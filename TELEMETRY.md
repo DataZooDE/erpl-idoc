@@ -19,6 +19,11 @@ export DO_NOT_TRACK=1                  # the cross-tool convention
 export DATAZOO_DISABLE_TELEMETRY=1     # the DataZoo one; both take 1|true|yes
 ```
 
+With `enable_external_access = false` the extension sends no telemetry either, whether the setting was made when the
+database was opened or later.
+
+Nothing is sent when a CI environment is detected, unless `DATAZOO_TELEMETRY_IN_CI=1` is set.
+
 Or switch it off from SQL:
 
 ```sql

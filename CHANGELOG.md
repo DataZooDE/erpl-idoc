@@ -14,6 +14,10 @@ Binaries are published to get.erpl.io; community-extensions builds the same comm
   connection of its own included. Without it, or with `''` or NULL, erpl_rfc's default secret is used as
   before. A dictionary and a send can now use the same SAP account when each IDoc type has its own.
 
+### Fixed
+- Telemetry obeys `enable_external_access = false`, and a telemetry server that hangs up no longer ends the process
+  (SIGPIPE on Linux and macOS). Nothing is sent from CI.
+
 ## [2026.12.18] - 2026-12-18
 
 ### Added
